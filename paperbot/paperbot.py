@@ -380,14 +380,29 @@ def validate_publication(publication, config=None, groups=None, demo=False,
                 elif code["execution_status"] == "verified" and not is_text(code.get("output")):
                     issue(sp + ".code.output", "verified example requires recorded output")
             formula = section.get("formula")
+            formulas = section.get("formulas")
+            body_len = len(section["body"]) if isinstance(section.get("body"), list) else 0
+            formula_blocks = []
             if formula is not None:
-                if not isinstance(formula, dict) or not is_text(formula.get("expression")) or not isinstance(formula.get("symbols"), list) or not formula.get("symbols") or not is_text(formula.get("interpretation")):
-                    issue(sp + ".formula", "formula requires expression, symbols and interpretation")
-                elif not is_text(formula.get("mathml")):
-                    issue(sp + ".formula.mathml", "formula requires nonempty MathML for the same expression")
-                elif formula.get("formula_status") not in ("verified_from_text", "needs_review"):
-                    issue(sp + ".formula.formula_status", "formula_status must be verified_from_text or needs_review")
-            if section.get("id") == "mathematics" and formula is None:
+                formula_blocks.append((sp + ".formula", formula))
+            if formulas is not None:
+                if not isinstance(formulas, list) or not 1 <= len(formulas) <= 4:
+                    issue(sp + ".formulas", "formulas must be a list of 1 to 4 formula blocks")
+                else:
+                    formula_blocks.extend((f"{sp}.formulas[{fi}]", block) for fi, block in enumerate(formulas))
+            for fp, block in formula_blocks:
+                if not isinstance(block, dict) or not is_text(block.get("expression")) or not isinstance(block.get("symbols"), list) or not block.get("symbols") or not is_text(block.get("interpretation")):
+                    issue(fp, "formula requires expression, symbols and interpretation")
+                    continue
+                if not is_text(block.get("mathml")):
+                    issue(fp + ".mathml", "formula requires nonempty MathML for the same expression")
+                elif block.get("formula_status") not in ("verified_from_text", "needs_review"):
+                    issue(fp + ".formula_status", "formula_status must be verified_from_text or needs_review")
+                if "after_paragraph" in block:
+                    anchor = block["after_paragraph"]
+                    if isinstance(anchor, bool) or not isinstance(anchor, int) or not 0 <= anchor < body_len:
+                        issue(fp + ".after_paragraph", "after_paragraph must be an integer index of a body paragraph")
+            if section.get("id") == "mathematics" and formula is None and not (isinstance(formulas, list) and formulas):
                 body = section.get("body") or []
                 if not body or not str(body[0]).lstrip().startswith("本项不适用："):
                     issue(sp + ".formula", "mathematics requires a formula block or a first paragraph beginning 本项不适用：")

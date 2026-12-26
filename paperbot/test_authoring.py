@@ -93,7 +93,7 @@ class AuthoringScaffoldTests(unittest.TestCase):
                                         checkpoint_dir=self.checkpoints)
 
     def test_outer_version(self):
-        self.assertEqual("stage3a-v2", authoring.PROMPT_VERSION)
+        self.assertEqual("stage3a-v3", authoring.PROMPT_VERSION)
 
     def _check_context_invalidation(self, field, replacement):
         seen = []
@@ -321,6 +321,95 @@ class AuthoringScaffoldTests(unittest.TestCase):
                                                 candidate=candidate, request=request)
                 self.assertEqual([], audit["unmatched"])
                 self.assertEqual("pass", audit["status"])
+
+    @staticmethod
+    def _publication_block(expression="x = 1", after=None, status="needs_review"):
+        block = {"expression": expression, "symbols": ["x：变量"], "interpretation": "变量",
+                 "mathml": "<math><mi>x</mi><mo>=</mo><mn>1</mn></math>", "formula_status": status}
+        if after is not None:
+            block["after_paragraph"] = after
+        return block
+
+    def _formula_issues(self, mutate):
+        publication, expected = self.run_authoring(lambda _: self.model_output())
+        sections = publication["items"][0]["lesson"]["sections"]
+        mathematics = next(s for s in sections if s["id"] == "mathematics")
+        mutate(mathematics)
+        config, groups = paperbot.load_config()
+        with patch.object(paperbot, "BASE", self.tmp):
+            result = paperbot.validate_publication(publication, config, groups,
+                                                   expected_verifications=expected)
+        return [(x["path"].split("sections[4]")[-1], x["kind"]) for x in result["issues"]
+                if "sections[4]" in x["path"] and "formula" in x["path"]]
+
+    def test_publication_validator_checks_formulas_blocks(self):
+        def valid(section):
+            section["body"] = ["段一", "段二"]
+            section["formulas"] = [self._publication_block(after=0), self._publication_block(after=1),
+                                   self._publication_block()]
+        self.assertEqual([], self._formula_issues(valid))
+        self.assertEqual([], self._formula_issues(lambda s: None))  # old single formula unchanged
+        cases = {
+            "empty": ([], [(".formulas", "invalid")]),
+            "five": ([self._publication_block()] * 5, [(".formulas", "invalid")]),
+            "string-anchor": ([self._publication_block(after="0")], [(".formulas[0].after_paragraph", "invalid")]),
+            "bool-anchor": ([self._publication_block(after=False)], [(".formulas[0].after_paragraph", "invalid")]),
+            "out-of-range": ([self._publication_block(after=1)], [(".formulas[0].after_paragraph", "invalid")]),
+            "missing-mathml": ([{k: v for k, v in self._publication_block().items() if k != "mathml"}],
+                               [(".formulas[0].mathml", "invalid")]),
+            "missing-interpretation": ([{k: v for k, v in self._publication_block().items() if k != "interpretation"}],
+                                       [(".formulas[0]", "invalid")]),
+            "bad-status": ([self._publication_block(status="model_says_ok")],
+                           [(".formulas[0].formula_status", "invalid")]),
+        }
+        for label, (formulas, expected) in cases.items():
+            with self.subTest(case=label):
+                def mutate(section, formulas=formulas):
+                    section["body"] = ["段一"]
+                    section["formulas"] = formulas
+                self.assertEqual(expected, self._formula_issues(mutate))
+
+    def test_publication_mathematics_accepts_formulas_instead_of_formula(self):
+        def only_formulas(section):
+            section.pop("formula")
+            section["formulas"] = [self._publication_block(after=0)]
+        self.assertEqual([], self._formula_issues(only_formulas))
+        def neither(section):
+            section.pop("formula")
+        self.assertEqual([(".formula", "invalid")], self._formula_issues(neither))
+        def empty_formulas(section):
+            section.pop("formula")
+            section["formulas"] = []
+        self.assertEqual([(".formulas", "invalid"), (".formula", "invalid")], self._formula_issues(empty_formulas))
+
+    def test_audit_formulas_marks_every_block_and_numbers_are_audited(self):
+        lesson = {"sections": [{"id": "mathematics", "body": ["说明"],
+                                "formula": {"expression": "k = 1", "symbols": ["k"], "interpretation": "值"},
+                                "formulas": [
+                                    {"expression": "k = 1", "symbols": ["k"], "interpretation": "值",
+                                     "mathml": "<math><mi>k</mi></math>", "after_paragraph": 0},
+                                    {"expression": "q = 7777", "symbols": ["q"], "interpretation": "值",
+                                     "mathml": "<math><mi>q</mi></math>"}]}]}
+        authoring.audit_formulas(lesson, ["k = 1 holds"])
+        section = lesson["sections"][0]
+        self.assertEqual("verified_from_text", section["formula"]["formula_status"])
+        self.assertEqual(["verified_from_text", "needs_review"],
+                         [b["formula_status"] for b in section["formulas"]])
+        invented = {"sections": [{"id": "method", "body": ["说明"], "formulas": [
+            {"expression": "k", "symbols": ["k"], "interpretation": "值",
+             "mathml": '<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>7777</mn></math>'}]}]}
+        audit = authoring.audit_numbers(invented, ["paper text"])
+        self.assertEqual(["7777"], audit["unmatched"])
+        in_expression = {"sections": [{"id": "method", "body": ["说明"], "formulas": [
+            {"expression": "q = 4444", "symbols": ["q"], "interpretation": "值",
+             "mathml": '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>q</mi></math>'}]}]}
+        self.assertEqual(["4444"], authoring.audit_numbers(in_expression, ["paper text"])["unmatched"])
+
+    def test_outer_checkpoint_key_changes_with_prompt_version(self):
+        current = authoring.checkpoint_key(self.request, self.candidate)
+        self.assertEqual(current, authoring.checkpoint_key(self.request, self.candidate,
+                                                           authoring.PROMPT_VERSION))
+        self.assertNotEqual(current, authoring.checkpoint_key(self.request, self.candidate, "stage3a-v2"))
 
     def test_formula_symbol_descriptions_use_tokens_and_sixty_percent_rule(self):
         formula = {"expression": "k + sigma = 1", "symbols": [

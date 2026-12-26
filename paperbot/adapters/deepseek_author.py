@@ -37,7 +37,7 @@ MAX_INTEGRATION_PROMPT_CHARS = 30_000
 MAX_PAGE_CHARS = 12_000
 # Bump whenever the deterministic page plan or any prompt changes; the batch
 # cache key does not include the plan algorithm itself.
-PROMPT_VERSION = "stage3b-v11"
+PROMPT_VERSION = "stage3b-v12"
 SECTION_IDS = (
     "orientation", "prerequisites", "problem", "method", "mathematics",
     "experiment", "limitations", "reproduction", "application", "discussion",
@@ -87,8 +87,19 @@ def _batch_shape_example(section_ids):
     for sid in section_ids:
         row = {"id": sid, "title": SECTION_TITLES[sid], "body": ["正文说明"]}
         if sid == "mathematics":
-            row["formula"] = {"expression": "x", "symbols": ["x：变量"],
-                              "interpretation": "变量含义", "mathml": "<math><mi>x</mi></math>"}
+            row["body"] = ["引出式(1)的说明", "引出式(2)的说明"]
+            row["formulas"] = [
+                {"expression": "x_t", "symbols": ["x_t：变量"], "interpretation": "式(1)含义",
+                 "mathml": "<math><msub><mi>x</mi><mi>t</mi></msub></math>", "after_paragraph": 0},
+                {"expression": "y_t", "symbols": ["y_t：变量"], "interpretation": "式(2)含义",
+                 "mathml": "<math><msub><mi>y</mi><mi>t</mi></msub></math>", "after_paragraph": 1},
+            ]
+        elif sid == "method":
+            row["body"] = ["引出式(1)的说明"]
+            row["formulas"] = [
+                {"expression": "z_t", "symbols": ["z_t：变量"], "interpretation": "式(1)含义",
+                 "mathml": "<math><msub><mi>z</mi><mi>t</mi></msub></math>", "after_paragraph": 0},
+            ]
         elif sid == "reproduction":
             row["code"] = {"source": "run_baseline()", "explanations": ["说明调用步骤"],
                            "execution_status": "not_run"}
@@ -443,23 +454,43 @@ def _validate_teaching_examples(examples):
     return examples
 
 
+MAX_FORMULA_BLOCKS = 4
+
+
+def _validate_formula_block(formula, label, body_len):
+    """One model-facing formula block; formulas[i] uses exactly the formula rules."""
+    if not isinstance(formula, dict) or "formula_status" in formula:
+        raise ValueError(f"{label}不得返回formula_status，且必须是对象")
+    if not isinstance(formula.get("expression"), str) or not formula["expression"].strip():
+        raise ValueError(f"{label}.expression不能为空")
+    symbols = formula.get("symbols")
+    if not isinstance(symbols, list) or not all(isinstance(x, str) and x.strip() for x in symbols):
+        raise ValueError(f"{label}.symbols必须是字符串数组")
+    if not isinstance(formula.get("interpretation"), str) or not formula["interpretation"].strip():
+        raise ValueError(f"{label}.interpretation不能为空")
+    if not isinstance(formula.get("mathml"), str) or not formula["mathml"].strip():
+        raise ValueError(f"{label}.mathml必须是非空字符串")
+    if "after_paragraph" in formula:
+        anchor = formula["after_paragraph"]
+        if isinstance(anchor, bool) or not isinstance(anchor, int) or not 0 <= anchor < body_len:
+            raise ValueError(f"{label}.after_paragraph必须是0至{body_len - 1}之间的整数（body段落下标）")
+
+
 def _validate_optional_blocks(section):
     """Validate the model-facing optional section blocks before caching."""
     if not isinstance(section, dict):
         raise ValueError("section必须是对象")
+    body = section.get("body")
+    body_len = len(body) if isinstance(body, list) else 0
     formula = section.get("formula")
     if formula is not None:
-        if not isinstance(formula, dict) or "formula_status" in formula:
-            raise ValueError("formula不得返回formula_status，且必须是对象")
-        if not isinstance(formula.get("expression"), str) or not formula["expression"].strip():
-            raise ValueError("formula.expression不能为空")
-        symbols = formula.get("symbols")
-        if not isinstance(symbols, list) or not all(isinstance(x, str) and x.strip() for x in symbols):
-            raise ValueError("formula.symbols必须是字符串数组")
-        if not isinstance(formula.get("interpretation"), str) or not formula["interpretation"].strip():
-            raise ValueError("formula.interpretation不能为空")
-        if not isinstance(formula.get("mathml"), str) or not formula["mathml"].strip():
-            raise ValueError("formula.mathml必须是非空字符串")
+        _validate_formula_block(formula, "formula", body_len)
+    formulas = section.get("formulas")
+    if formulas is not None:
+        if not isinstance(formulas, list) or not 1 <= len(formulas) <= MAX_FORMULA_BLOCKS:
+            raise ValueError(f"formulas必须是1至{MAX_FORMULA_BLOCKS}个公式块的数组")
+        for index, block in enumerate(formulas):
+            _validate_formula_block(block, f"formulas[{index}]", body_len)
     table = section.get("table")
     if table is not None:
         if not isinstance(table, dict):
@@ -488,9 +519,9 @@ def _validate_optional_blocks(section):
 def _validate_required_section_blocks(section):
     sid = section.get("id")
     body = section.get("body") or []
-    if sid == "mathematics" and section.get("formula") is None:
-        if not str(body[0]).lstrip().startswith("本项不适用："):
-            raise ValueError("section=mathematics field=formula：必须提供公式块，或首段以本项不适用：开头说明无公式")
+    if sid == "mathematics" and section.get("formula") is None and not section.get("formulas"):
+        if not body or not str(body[0]).lstrip().startswith("本项不适用："):
+            raise ValueError("section=mathematics field=formula：必须提供formula或非空formulas公式块，或首段以本项不适用：开头说明无公式")
     elif sid == "reproduction":
         code = section.get("code")
         if not isinstance(code, dict):
@@ -652,6 +683,15 @@ def build_batch_prompt(request, plan, section_ids, page_texts, stage="batch"):
         formula_schema.get("properties", {}).pop("formula_status", None)
         formula_schema.setdefault("properties", {}).setdefault(
             "symbols", {"type": "array", "items": {"type": "string"}})
+    # formulas is derived from the (stripped) formula shape so a request
+    # prepared before formulas existed still teaches the field.
+    block_shape = json.loads(json.dumps(shapes["formula"], ensure_ascii=False))
+    block_shape.setdefault("properties", {})["after_paragraph"] = {
+        "type": "integer", "minimum": 0, "description": "可选；body段落下标，须小于body长度"}
+    shapes = {"formula": shapes["formula"],
+              "formulas": {"type": "array", "minItems": 1, "maxItems": MAX_FORMULA_BLOCKS,
+                           "items": block_shape},
+              "table": shapes["table"], "code": shapes["code"]}
     schema_text = json.dumps(shapes, ensure_ascii=False, sort_keys=True)
     anchors = []
     for entry in _evidence_entries(request):
@@ -669,13 +709,19 @@ def build_batch_prompt(request, plan, section_ids, page_texts, stage="batch"):
         f"材料角色：{role_label}（{role}）；{_lesson_context(request)}。"
         f"十个正文section的中文字符目标：{role_budget}；每节约{section_budget}字；每个section建议6段以内；"
         "绝不能把supplement称为核心论文。"
-        "正文必须用中文；论文中的每个数字、符号和技术术语必须逐字保持。"
+        "正文必须用中文；数字与术语逐字保持；公式放入formulas块。"
         "非论文数字或例子只能放入teaching_examples，且必须是"
         '{"label":"教学示意","text":"...","is_paper_result":false}。'
-        "不要发明公式；只有页面文字中出现的公式才可返回expression、symbols和简单MathML。"
+        "不要发明公式；只有页面文字中出现的公式才可写入公式块（expression、symbols和简单MathML）。"
         "块与body同级，按下文分节要求填写（symbols是非空字符串数组，不能返回formula_status；"
         "reproduction的code.execution_status只能为not_run）：" + schema_text + "。"
-        "数学节必须有formula（expression、symbols字符串数组、interpretation、mathml），若论文无公式则首段以本项不适用：开头并说明原因；"
+        "数学节必须有formulas（或单个formula；每块含expression、symbols字符串数组、interpretation、mathml），若论文无公式则首段以本项不适用：开头并说明原因；"
+        "公式只能写在公式块中（formulas，数学节也可用formula），不得以压平文本写进body段落；正文用式(n)引用（n为本节公式块的顺序编号），并用文字解释；"
+        "每个body段落约150字以内，且最多引用一个公式；"
+        "逐个符号的解释写进该公式块的symbols，不要在body段落中重复；"
+        "用after_paragraph（从0开始的body段落下标）把每个公式块放在引出它的段落之后；每节最多4个公式块；"
+        "method和mathematics的关键公式必须使用公式块，其他节仅当否则需要在正文写公式时才使用；"
+        "expression用LaTeX书写并保留正确下标（θ_t，不写θt），mathml须与expression一致；"
         "reproduction节必须恰好有一个code（source、explanations字符串数组、execution_status=not_run），不得把代码粘贴进正文；"
         "experiment节在论文报告数据或结果时必须有table（headers、rows），总结数据、指标和结果。"
         "body必须是非空字符串段落数组；不要写quiz或references，二者由代码生成。"
@@ -962,7 +1008,7 @@ def _call_with_retry(prompt, http_client, api_key, model, base_url, validator=No
             current_prompt = (prompt + "\n\n上一轮输出未通过校验。请只修正以下问题并重新返回完整JSON：\n" +
                               str(last) + "\n上一轮无效输出（最多2000字符）：\n" +
                               str((_LAST_CALL_META or {}).get("raw", ""))[:2000] +
-                              "\n必须遵守此形状示例：" + example)
+                              "\n必须遵守此形状示例（仅示范结构，不照抄内容）：" + example)
             last = None
     raise ValueError(f"DeepSeek author {last}")
 

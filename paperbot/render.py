@@ -21,6 +21,7 @@ CSS = """
 """
 
 CSS += """
+.formula-block{margin:18px 0 22px}.formula-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin-bottom:6px}.formula-label{font-weight:700;color:var(--teal)}.formula-scroll{padding:14px 12px;background:linear-gradient(to right,#edf6f5 30%,rgba(237,246,245,0)) left/40px 100% no-repeat local,linear-gradient(to left,#edf6f5 30%,rgba(237,246,245,0)) right/40px 100% no-repeat local,radial-gradient(farthest-side at 0 50%,rgba(18,52,81,.28),rgba(18,52,81,0)) left/14px 100% no-repeat scroll,radial-gradient(farthest-side at 100% 50%,rgba(18,52,81,.28),rgba(18,52,81,0)) right/14px 100% no-repeat scroll,#edf6f5;margin:0}.formula-inner{width:max-content;min-width:100%}.formula-inner math{font-size:1.25em}.formula-source{margin:8px 0;padding:8px 12px}.formula-source summary{font-size:13px;color:var(--muted)}.formula-source .expression{margin-top:8px;font-size:14px}.formula-fallback{font-size:13px;color:var(--amber);margin:0 0 6px}.formula-symbols{margin:8px 0}.formula-symbols li{margin:4px 0}
 .candidate-list{display:grid;gap:14px}.candidate-card{border:1px solid var(--line);border-radius:10px;padding:16px;background:#fff}.candidate-card h2{font-size:18px;margin:0 0 6px}.candidate-meta{font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;gap:5px 14px}.candidate-source{font-size:13px}.candidate-score-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin:12px 0}.candidate-score{background:#f3f7fa;border-radius:6px;padding:5px;text-align:center;font-size:12px}.candidate-score strong{display:block;font-size:15px;color:var(--ink)}.candidate-reason{margin-top:10px}.candidate-status{font-weight:700;color:var(--teal)}.candidate-status.unverified{color:#875518}@media(max-width:600px){.candidate-score-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.candidate-card{padding:13px}}
 """
 
@@ -44,7 +45,7 @@ def link(url, label):
     return f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer">{esc(label)}</a>' if url else esc(label)
 
 
-def safe_mathml(value):
+def safe_mathml(value, display=None):
     allowed = {'math','mrow','mi','mn','mo','mtext','mfrac','msup','msub','msubsup','msqrt','mroot','mover','munder','munderover','mtable','mtr','mtd','mfenced','mspace','mpadded','mstyle'}
     attrs = {'display','mathvariant','stretchy','columnalign','rowspacing','columnspacing','width','height','depth','lspace','rspace','open','close','separators'}
     try:
@@ -56,6 +57,8 @@ def safe_mathml(value):
         if root.tag != 'math':
             return ''
         root.set('xmlns','http://www.w3.org/1998/Math/MathML')
+        if display:
+            root.set('display', display)
         return ET.tostring(root, encoding='unicode')
     except (ET.ParseError, TypeError, ValueError):
         return ''
@@ -182,23 +185,73 @@ def render_selection_preview(candidate_document, selection, output_path):
     return str(output_path)
 
 
+_SYMBOL_SUBSCRIPT = re.compile(r'^([A-Za-zα-ωΑ-Ω]+)_([A-Za-z0-9]+)')
+
+
+def symbol_html(symbol):
+    """Escaped symbol line; only a plain name_sub before the first '：' gets <sub>."""
+    text = str(symbol)
+    head, sep, tail = text.partition('：')
+    match = _SYMBOL_SUBSCRIPT.match(head) if sep else None
+    if not match:
+        return esc(text)
+    return (esc(match.group(1)) + '<sub>' + esc(match.group(2)) + '</sub>' +
+            esc(head[match.end():]) + esc(sep + tail))
+
+
+def formula_blocks(section):
+    """Blocks in render order: anchored by paragraph, then list order; unanchored last."""
+    body = section.get('body') or []
+    candidates = []
+    if isinstance(section.get('formula'), dict):
+        candidates.append(section['formula'])
+    candidates.extend(f for f in (section.get('formulas') or []) if isinstance(f, dict))
+    ordered = []
+    for order, block in enumerate(candidates):
+        anchor = block.get('after_paragraph')
+        if isinstance(anchor, bool) or not isinstance(anchor, int) or not 0 <= anchor < len(body):
+            anchor = None
+        ordered.append((anchor is None, anchor or 0, order, anchor, block))
+    ordered.sort(key=lambda row: row[:3])
+    return [(anchor, block) for _, _, _, anchor, block in ordered]
+
+
+def formula_html(block, label, anchor_id):
+    m = safe_mathml(block.get('mathml', ''), display='block')
+    status = ('待人工核验' if block.get('formula_status') == 'needs_review'
+              else '符号与数字在正文中出现（仍需对照原文）')
+    result = (f'<div class="formula-block" id="{anchor_id}"><div class="formula-head">'
+              f'<span class="formula-label">{esc(label)}</span>'
+              f'<span class="small">公式状态：{esc(status)}</span></div>')
+    expression = '<div class="expression">' + esc(block.get('expression', '')) + '</div>'
+    if m:
+        result += ('<div class="formula formula-scroll"><div class="formula-inner">' + m + '</div></div>'
+                   '<details class="formula-source"><summary>查看公式源码</summary>' + expression + '</details>')
+    else:
+        # A rejected MathML must never make the formula disappear silently.
+        result += ('<p class="formula-fallback">MathML未通过安全检查，以下显示公式源码。</p>'
+                   '<details class="formula-source" open><summary>查看公式源码</summary>' + expression + '</details>')
+    result += '<ul class="formula-symbols">' + ''.join('<li>' + symbol_html(x) + '</li>' for x in block.get('symbols', [])) + '</ul>'
+    result += '<p>' + esc(block.get('interpretation', '')) + '</p>'
+    return result + '</div>'
+
+
 def section_html(section, number):
     sid = re.sub('[^a-zA-Z0-9_-]','-',str(section['id']))
     result=f'<section class="card" id="{sid}"><div class="eyebrow">{number:02d}</div><h2>{esc(section["title"])}</h2>'
-    result+=''.join('<p>'+esc(p)+'</p>' for p in section.get('body',[]))
+    blocks = formula_blocks(section)
+    rendered = []
+    for n, (anchor, block) in enumerate(blocks, 1):
+        rendered.append((anchor, formula_html(block, f'式({n})', f'{sid}-eq-{n}')))
+    for index, paragraph in enumerate(section.get('body', [])):
+        result += '<p>' + esc(paragraph) + '</p>'
+        result += ''.join(html_block for anchor, html_block in rendered if anchor == index)
+    result += ''.join(html_block for anchor, html_block in rendered if anchor is None)
     svg = safe_svg(section.get('svg', '')) if section.get('svg') else ''
     if svg:
         result += '<div class="formula" aria-label="流程图">' + svg + '</div>'
     if section.get('table'):
         result += table_html(section['table'])
-    if section.get('formula'):
-        f=section['formula']
-        m=safe_mathml(f.get('mathml',''))
-        status = ('待人工核验' if f.get('formula_status') == 'needs_review'
-                  else '符号与数字在正文中出现（仍需对照原文）')
-        result+='<div class="formula"><div class="small">公式状态：'+esc(status)+'</div>'+m+'<div class="expression">'+esc(f.get('expression',''))+'</div></div>'
-        result+='<ul>'+''.join('<li>'+esc(s)+'</li>' for s in f.get('symbols',[]))+'</ul>'
-        result+='<p>'+esc(f.get('interpretation',''))+'</p>'
     if section.get('code'):
         c=section['code']; codeid='code-'+sid
         state='已运行并保留输出' if c.get('execution_status')=='verified' else '代码尚未执行'
