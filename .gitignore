@@ -30,3 +30,13 @@ agent操作手册.md
 
 # 一次性 recon/诊断脚本与产物（非流水线源码）
 daily_bot/venue_multicheck.py
+/0
+/daily_bot/*.out
+/PaperBot_七组论文研讨Prompt/
+/paperbot/.cache/
+/paperbot/sample_output/
+/paperbot/output/
+/paperbot/work/
+/paperbot/fixtures/refs_*.txt
+/work/
+/paperbot/docs/PaperBot_六组详细部署手册.html
