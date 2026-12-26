@@ -1,0 +1,397 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:paperbot:publication:1.0",
+  "title": "PaperBot Publication",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "group_id",
+    "week",
+    "batch",
+    "release_id",
+    "theme",
+    "items"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "group_id": {
+      "enum": [
+        "factor",
+        "model",
+        "risk_portfolio",
+        "options",
+        "cta",
+        "hft",
+        "agent"
+      ]
+    },
+    "week": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8
+    },
+    "batch": {
+      "enum": [
+        "A",
+        "B"
+      ]
+    },
+    "release_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"
+    },
+    "theme": {
+      "type": "string",
+      "minLength": 1
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/item"
+      }
+    }
+  },
+  "$defs": {
+    "section": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "body"
+      ],
+      "properties": {
+        "id": {
+          "enum": [
+            "orientation",
+            "prerequisites",
+            "problem",
+            "method",
+            "mathematics",
+            "experiment",
+            "limitations",
+            "reproduction",
+            "application",
+            "discussion",
+            "quiz",
+            "references"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "table": {
+          "type": "object",
+          "required": [
+            "headers",
+            "rows"
+          ]
+        },
+        "formula": {
+          "type": "object",
+          "required": [
+            "expression",
+            "symbols",
+            "interpretation",
+            "mathml",
+            "formula_status"
+          ],
+          "properties": {
+            "expression": {"type": "string", "minLength": 1},
+            "symbols": {"type": "array", "minItems": 1},
+            "interpretation": {"type": "string", "minLength": 1},
+            "mathml": {"type": "string", "minLength": 1},
+            "formula_status": {
+              "enum": [
+                "verified_from_text",
+                "needs_review"
+              ]
+            }
+          }
+        },
+        "code": {
+          "type": "object",
+          "required": [
+            "source",
+            "explanations",
+            "execution_status"
+          ],
+          "properties": {
+            "execution_status": {
+              "enum": [
+                "verified",
+                "not_run"
+              ]
+            }
+          }
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "question",
+              "answer"
+            ]
+          }
+        }
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": [
+        "paper_id",
+        "role",
+        "material_type",
+        "title",
+        "authors",
+        "first_publication_date",
+        "source_url",
+        "verification",
+        "score",
+        "total_score",
+        "score_evidence",
+        "hard_gate_failures",
+        "revisit",
+        "revisit_reason",
+        "lesson"
+      ],
+      "properties": {
+        "paper_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "enum": [
+            "core",
+            "supplement"
+          ]
+        },
+        "material_type": {
+          "enum": [
+            "paper",
+            "author_notes",
+            "textbook_section",
+            "internal_tutorial",
+            "official_docs",
+            "internal_spec"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "authors": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "first_publication_date": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_url": {
+          "type": "string"
+        },
+        "verification": {
+          "type": "object",
+          "required": [
+            "status",
+            "verified_at",
+            "source_evidence"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "fulltext_verified",
+                "demo_only"
+              ]
+            },
+            "verified_at": {
+              "type": "string"
+            },
+            "source_evidence": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": [
+                  "locator",
+                  "claim",
+                  "url"
+                ],
+                "properties": {
+                  "quoted_span": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "page": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "score": {
+          "type": "object",
+          "required": [
+            "relevance",
+            "pedagogy",
+            "method_evidence",
+            "readability_transparency",
+            "complementarity"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "relevance": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 30
+            },
+            "pedagogy": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 25
+            },
+            "method_evidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 20
+            },
+            "readability_transparency": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "complementarity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            }
+          }
+        },
+        "total_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "score_evidence": {
+          "type": "object",
+          "required": [
+            "relevance",
+            "pedagogy",
+            "method_evidence",
+            "readability_transparency",
+            "complementarity"
+          ],
+          "properties": {
+            "relevance": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pedagogy": {
+              "type": "string",
+              "minLength": 1
+            },
+            "method_evidence": {
+              "type": "string",
+              "minLength": 1
+            },
+            "readability_transparency": {
+              "type": "string",
+              "minLength": 1
+            },
+            "complementarity": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "hard_gate_failures": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "revisit": {
+          "type": "boolean"
+        },
+        "revisit_reason": {
+          "type": "string"
+        },
+        "lesson": {
+          "type": "object",
+          "required": [
+            "objectives",
+            "glossary",
+            "sections"
+          ],
+          "properties": {
+            "objectives": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            },
+            "glossary": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": [
+                  "en",
+                  "zh",
+                  "explanation"
+                ]
+              }
+            },
+            "sections": {
+              "type": "array",
+              "minItems": 12,
+              "maxItems": 12,
+              "items": {
+                "$ref": "#/$defs/section"
+              }
+            },
+            "teaching_examples": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["label", "text", "is_paper_result"],
+                "properties": {
+                  "label": {"const": "教学示意"},
+                  "text": {"type": "string", "minLength": 1},
+                  "is_paper_result": {"const": false}
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$comment": "配额、按角色阈值、章节顺序、重复/复习、来源身份及演示隔离由paperbot.py额外校验。Schema不证明学术内容正确。"
+}

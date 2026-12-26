@@ -1,0 +1,26 @@
+{
+  "group_id": "observatory",
+  "week": 4,
+  "batch": "B",
+  "plan": {
+    "group_name": "纸月观测组",
+    "curriculum": {
+      "topic": "纸月亮的影长校准",
+      "learning_goals": ["标注虚构观测点", "验证影长误差"]
+    }
+  },
+  "system_prompt": "使用虚构的纸月亮数据。",
+  "candidate": {"title": "Paper Moon Shadows", "role": "core"},
+  "page_texts": ["Method\nA paper moon casts an imaginary shadow."],
+  "scoring": {
+    "weights": {"relevance": 30, "pedagogy": 25, "method_evidence": 20,
+                "readability_transparency": 15, "complementarity": 10}
+  },
+  "output_schema": {
+    "$defs": {"section": {"properties": {
+      "formula": {"description": "paper-moon-formula"},
+      "table": {"description": "paper-moon-table"},
+      "code": {"description": "paper-moon-code"}
+    }}}
+  }
+}

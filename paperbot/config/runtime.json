@@ -1,0 +1,84 @@
+{
+  "schema_version": "1.0",
+  "timezone": "Asia/Shanghai",
+  "program_start_date": null,
+  "scoring": {
+    "weights": {
+      "relevance": 30,
+      "pedagogy": 25,
+      "method_evidence": 20,
+      "readability_transparency": 15,
+      "complementarity": 10
+    }
+  },
+  "thresholds": {
+    "core": 80,
+    "supplement": 70
+  },
+  "prompt_files": {
+    "factor": "prompts/factor.txt",
+    "model": "prompts/model.txt",
+    "risk_portfolio": "prompts/risk_portfolio.txt",
+    "options": "prompts/options.txt",
+    "cta": "prompts/cta.txt",
+    "hft": "prompts/hft.txt",
+    "agent": "prompts/agent.txt"
+  },
+  "publication_mode": "local_output",
+  "delivery_target": null,
+  "schedule_policy": {
+    "week_1_2": [
+      "Tuesday 18:00",
+      "Friday 18:00"
+    ],
+    "week_3_8": [
+      "Friday 18:00"
+    ],
+    "start_date_must_be_monday": true
+  },
+  "candidate_targets": {
+    "discovery_min": 20,
+    "discovery_max": 40,
+    "relevant_unique_target": 12,
+    "shortlist_min": 6,
+    "shortlist_max": 10,
+    "fulltext_min": 4,
+    "fulltext_max": 6,
+    "targets_are_not_hard_quota": true
+  },
+  "missing_material_status": "partial_draft",
+  "remote_delivery_implemented": false,
+  "scheduler_installed": false,
+  "source_policy": {
+    "core_requires_fulltext": true,
+    "abstract_only_is_not_teaching_material": true,
+    "builtin_discovery": "arxiv_metadata_only"
+  },
+  "html_sections": [
+    "orientation",
+    "prerequisites",
+    "problem",
+    "method",
+    "mathematics",
+    "experiment",
+    "limitations",
+    "reproduction",
+    "application",
+    "discussion",
+    "quiz",
+    "references"
+  ],
+  "groups": [
+    "factor",
+    "model",
+    "risk_portfolio",
+    "options",
+    "cta",
+    "hft",
+    "agent"
+  ],
+  "runtime_notes": [
+    "本地检查验证结构、配额、评分和状态；论文核验与完整教学生成由上游研究Agent提供。",
+    "日期、模型适配器和发布目的地需要实际运行环境配置。"
+  ]
+}
