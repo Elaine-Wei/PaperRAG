@@ -7,13 +7,16 @@ internet exposure and run one process per database/cache namespace.
 """
 
 import argparse
+import hmac
 import html
 import json
 import os
+import re
 import threading
 import time
 import urllib.parse
 from collections import defaultdict, deque
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import db
@@ -22,6 +25,95 @@ import deep_study
 PROMPT_VERSION = "pass2-v1"
 DAILY_CAP = int(os.environ.get("READER_DAILY_SECTION_CAP", "150"))
 CONCURRENCY = 2
+
+READER_CSS = """
+/* Reader-only layout; the academic article CSS below supplies typography,
+   callout colors, table defaults, and SVG sizing. */
+.reader-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 24px 0; }
+.reader-table-wrap table { margin: 0; min-width: 520px; }
+.reader-result { margin: 8px 0; padding: 10px; background: var(--bg-warm); border-radius: 8px; }
+svg { max-width: 100%; height: auto; }
+button.reader-section { width: 100%; text-align: left; padding: 12px; border: 0;
+    border-radius: 9px; background: var(--blue-light); margin: 5px 0; font-size: 1rem; }
+"""
+
+
+READER_SCRIPT = r"""<script>
+const mathOptions = {delimiters: [
+  {left:'$$', right:'$$', display:true},
+  {left:'\\[', right:'\\]', display:true},
+  // Keep single-dollar math for article parity, even in currency like "$5 and $10".
+  {left:'$', right:'$', display:false},
+  {left:'\\(', right:'\\)', display:false}
+], throwOnError:false};
+
+function insertFragment(box, fragment) {
+  box.innerHTML = fragment;
+  for (const table of box.querySelectorAll('table')) {
+    if (table.closest('.reader-table-wrap, code, pre, svg')) continue;
+    const wrap = document.createElement('div');
+    wrap.className = 'reader-table-wrap';
+    table.before(wrap);
+    wrap.append(table);
+  }
+  if (window.renderMathInElement) renderMathInElement(box, mathOptions);
+}
+
+function loadSection(button) {
+  const index = Number(button.dataset.index);
+  const box = document.getElementById('result-' + index);
+  if (box.dataset.started) return;
+  box.dataset.started = '1';
+  box.textContent = '已排队，正在生成…';
+
+  const t = new URLSearchParams(location.search).get('t');
+  const section = {arxiv_id:button.dataset.aid, section_index:index};
+  const controller = new AbortController();
+  const signal = controller.signal;
+  let failures = 0, timer;
+  const deadline = setTimeout(() => stop('生成超时（10 分钟），请刷新后重试。'), 600000);
+
+  function stop(message) {
+    clearTimeout(deadline);
+    clearTimeout(timer);
+    controller.abort();
+    if (message) box.textContent = message;
+  }
+
+  async function update(first) {
+    let data;
+    try {
+      const response = first
+        ? await fetch('/api/section?' + new URLSearchParams({t}), {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify(section), signal
+          })
+        : await fetch('/api/section?' + new URLSearchParams({t, ...section}), {signal});
+      data = await response.json();
+      if (!response.ok && data.status !== 'failed') {
+        return stop(data.error || '请求失败');
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      // Never replay a POST whose result is uncertain.
+      if (first || ++failures >= 3) return stop('网络请求失败，请刷新后重试。');
+      timer = setTimeout(() => update(false), 3000);
+      return;
+    }
+    if (signal.aborted) return;
+    failures = 0;
+    if (data.status === 'failed') return stop(data.error || '生成失败');
+    if (data.html) insertFragment(box, data.html);
+    if (data.status === 'done') return stop(data.html ? '' : '生成失败');
+    timer = setTimeout(() => update(false), 3000);
+  }
+  update(true);
+}
+
+document.querySelectorAll('button.reader-section').forEach(button => {
+  button.onclick = () => loadSection(button);
+});
+</script>"""
 
 
 def _reader_models():
@@ -181,7 +273,7 @@ class SectionCoordinator:
         key = (arxiv_id, section_index, fingerprint, PROMPT_VERSION)
         cached = self.store.get_cache(key)
         if cached and cached[0] == "done":
-            return 200, {"status": "done", "html": cached[1]}
+            return _completed(cached[1])
         if cached and cached[0] in ("queued", "running"):
             return 202, {"status": cached[0]}
         if cached and cached[0] == "failed" and cached[3] is not None:
@@ -194,7 +286,7 @@ class SectionCoordinator:
         if not claimed:
             self.slots.release()
             if row[0] == "done":
-                return 200, {"status": "done", "html": row[1]}
+                return _completed(row[1])
             return 202, {"status": row[0]}
         if self.daily_cap and not self.store.consume_daily_cap():
             self.store.mark_failed(key, "daily reader generation cap reached")
@@ -209,7 +301,7 @@ class SectionCoordinator:
         try:
             self.store.mark_running(key)
             fragment = self._generate_with_fallback(outline, section_index)
-            self.store.mark_done(key, fragment)
+            self.store.mark_done(key, _sanitize_fragment(fragment))
         except Exception as exc:
             self.store.mark_failed(key, exc)
         finally:
@@ -247,15 +339,124 @@ class SectionCoordinator:
         return deep_study.strip_dollar_in_svg_text("\n".join(html_parts))
 
 
+_ARTICLE_TAGS = set("""
+    p h1 h2 h3 h4 ul ol li table caption colgroup col thead tbody tfoot tr th td
+    div span a strong em code pre sup sub br
+""".split())
+_ARTICLE_CLASSES = set("""
+    algo algo-label box box-label cm container danger footer green header header-meta
+    header-subtitle info kw paper-ref paper-title proof red section-num steps success
+    tag theorem-block theorem-label toc toc-label reader-table-wrap
+""".split())
+_SVG_TAGS = {name.lower(): name for name in """
+    svg g defs marker path rect circle ellipse line polyline polygon text tspan
+    linearGradient radialGradient stop clipPath title desc
+""".split()}
+_SVG_ATTRS = {name.lower(): name for name in """
+    viewBox preserveAspectRatio width height x y x1 x2 y1 y2 cx cy r rx ry dx dy
+    d points transform fill-rule fill-opacity stroke-width stroke-opacity
+    stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset opacity
+    font-size font-weight font-family font-style text-anchor dominant-baseline
+    markerWidth markerHeight markerUnits refX refY orient offset stop-opacity
+    gradientUnits gradientTransform role aria-label
+""".split()}
+_SVG_PAINT = {"fill", "stroke", "stop-color", "marker-start", "marker-end", "marker-mid", "clip-path"}
+
+
+def _safe_attribute(tag, name, value):
+    if name == "class" and tag == "ol" and "steps" in value.split():
+        return name, "steps"
+    if name == "class" and tag in {"div", "span"}:
+        classes = " ".join(c for c in value.split() if c in _ARTICLE_CLASSES)
+        if classes:
+            return name, classes
+    if tag == "a" and name == "href":
+        # Check the decoded value, including entities and embedded whitespace.
+        url = value.strip()
+        if re.match(r"(?i)^(?:https?://|mailto:|[#/?])", url) and not re.search(r"[\x00-\x20]", url):
+            return name, url
+    if tag in {"td", "th", "col", "colgroup"} and name in {"rowspan", "colspan", "span", "scope"}:
+        return name, value
+    if tag in _SVG_TAGS:
+        if name in _SVG_ATTRS:
+            return _SVG_ATTRS[name], value
+        if name == "id" and re.fullmatch(r"[A-Za-z_][\w.-]*", value):
+            return name, value
+        if name in _SVG_PAINT and re.fullmatch(
+                r"#[0-9a-fA-F]{3,8}|[a-zA-Z]+|rgba?\([\d.,% ]+\)|var\(--[\w-]+\)|url\(#[\w.-]+\)", value):
+            return name, value
+
+
+class _ArticleParser(HTMLParser):
+    """Rebuild a fragment using only passive article and vector markup."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.stack = []
+        self.blocked = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style", "iframe", "object", "foreignobject", "template"}:
+            self.blocked.append(tag)
+            return
+        if self.blocked:
+            return
+        if tag == "svg" or "svg" in self.stack:
+            if tag not in _SVG_TAGS:
+                return
+        elif tag not in _ARTICLE_TAGS:
+            return
+        self.parts.append("<" + _SVG_TAGS.get(tag, tag))
+        for name, value in attrs:
+            attr = _safe_attribute(tag, name, value or "")
+            if attr:
+                self.parts.append(f' {attr[0]}="{html.escape(attr[1])}"')
+        self.parts.append(">")
+        if tag not in {"br", "col"}:
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if self.blocked:
+            if tag == self.blocked[-1]:
+                self.blocked.pop()
+            return
+        if tag in self.stack:
+            while self.stack:
+                end = self.stack.pop()
+                self.parts.append("</" + _SVG_TAGS.get(end, end) + ">")
+                if end == tag:
+                    break
+
+    def handle_data(self, data):
+        if not self.blocked:
+            self.parts.append(html.escape(data, quote=False))
+
+
+def _sanitize_fragment(fragment):
+    parser = _ArticleParser()
+    # HTMLParser otherwise consumes a closing tag as part of literal "<table" or "$x<y$".
+    parser.feed(re.sub(r"""<(?=[a-zA-Z][^<>"']*</)""", "&lt;", fragment or ""))
+    parser.close()
+    return "".join(parser.parts)
+
+
+def _completed(fragment):
+    # Rows generated before sanitization was introduced also pass through here.
+    return 200, {"status": "done", "html": _sanitize_fragment(fragment)}
+
+
 def _page(title, body, token):
-    return f'''<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html.escape(title)}</title><style>
-body{{font-family:system-ui,-apple-system,sans-serif;max-width:760px;margin:auto;padding:18px;line-height:1.55;background:#fafafa;color:#222}}
-.card{{background:#fff;border:1px solid #ddd;border-radius:12px;padding:14px;margin:12px 0}}
-button{{width:100%;text-align:left;padding:12px;border:0;border-radius:9px;background:#eef5ff;margin:5px 0;font-size:1rem}}
-.meta{{color:#666;font-size:.9rem}} .result{{margin:8px 0;padding:10px;background:#fffdf5;border-radius:8px}}
-table{{max-width:100%;overflow:auto}} svg{{max-width:100%;height:auto}}
-</style><body>{body}</body></html>'''
+    css = deep_study.load_css()
+    katex_head = deep_study.katex_inline.head_block()
+    return f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)}</title>{katex_head}<style>
+{css}
+{READER_CSS}
+.reader-card{{background:#fff;border:1px solid var(--border);border-radius:12px;padding:14px;margin:12px 0}}
+.reader-meta{{color:var(--ink-caption);font-size:.9rem}}
+</style></head><body><main class="container">{body}</main></body></html>'''
 
 
 class ReaderHandler(BaseHTTPRequestHandler):
@@ -266,7 +467,16 @@ class ReaderHandler(BaseHTTPRequestHandler):
 
     def _authorized(self):
         token = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("t", [""])[0]
-        return token and token == self._app().token
+        return hmac.compare_digest(token.encode(), self._app().token.encode())
+
+    def log_message(self, format, *args):
+        message = re.sub(r"(?i)([?&](?:t|%74)=)[^&\s]*", r"\1...", format % args)
+        super().log_message("%s", message)
+
+    def end_headers(self):
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
 
     def _json(self, status, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -291,9 +501,10 @@ class ReaderHandler(BaseHTTPRequestHandler):
             cards = []
             for aid, title, outline, fp, model, created in self._app().store.list_outlines():
                 href = f"/p/{urllib.parse.quote(aid, safe='')}?t={urllib.parse.quote(self._app().token)}"
-                cards.append(f'<div class="card"><a href="{href}"><b>{html.escape(title or aid)}</b></a>'
-                             f'<div class="meta">{html.escape(aid)} · model {html.escape(model)}</div></div>')
-            return self._html(200, _page("论文导读", "<h1>论文导读</h1>" + "".join(cards) or "<p>暂无大纲</p>", self._app().token).encode())
+                cards.append(f'<div class="reader-card"><a href="{href}"><b>{html.escape(title or aid)}</b></a>'
+                             f'<div class="reader-meta">{html.escape(aid)} · model {html.escape(model)}</div></div>')
+            body = "<h1>论文导读</h1>" + ("".join(cards) or "<p>暂无大纲</p>")
+            return self._html(200, _page("论文导读", body, self._app().token).encode())
         if parsed.path.startswith("/p/"):
             aid = urllib.parse.unquote(parsed.path[3:])
             row = self._app().store.get_outline(aid)
@@ -304,27 +515,13 @@ class ReaderHandler(BaseHTTPRequestHandler):
             for section in outline.get("big_sections") or []:
                 idx = section["index"]
                 result_id = f"result-{idx}"
-                buttons.append(f'<div class="card"><button data-index="{idx}" data-aid="{html.escape(aid)}">'
+                buttons.append(f'<div class="reader-card"><button class="reader-section" data-index="{idx}" data-aid="{html.escape(aid)}">'
                                f'{idx + 1}. {html.escape(section.get("title") or "未命名章节")}</button>'
-                               f'<div id="{result_id}" class="result"></div></div>')
-            script = f'''<script>
-const token={json.dumps(self._app().token)}; const aid={json.dumps(aid)};
-document.querySelectorAll('button[data-index]').forEach(b=>{{
- b.onclick=async()=>{{const i=Number(b.dataset.index), box=document.getElementById('result-'+i);
-  if(box.dataset.started)return; box.dataset.started='1'; box.textContent='已排队，正在生成…';
-  const r=await fetch('/api/section?t='+encodeURIComponent(token),{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{arxiv_id:aid,section_index:i}})}});
-  let d=await r.json(); if(d.html){{box.innerHTML=d.html;return;}}
-  if(d.status==='failed'){{box.textContent=d.error||'生成失败';return;}}
-  const poll=setInterval(async()=>{{const q=await fetch('/api/section?'+new URLSearchParams({{t:token,arxiv_id:aid,section_index:i}})); const x=await q.json();
-    if(x.status==='done'||x.status==='failed'){{clearInterval(poll); if(x.html)box.innerHTML=x.html; else box.textContent=x.error||'生成失败';}}
-  }},3000);
- }};
-}});
-</script>'''
+                               f'<div id="{result_id}" class="reader-result"></div></div>')
             body = f'<p><a href="/?t={urllib.parse.quote(self._app().token)}">← 返回列表</a></p>'
-            body += f'<h1>{html.escape(title or aid)}</h1><p class="meta">{html.escape(aid)}</p>'
+            body += f'<h1>{html.escape(title or aid)}</h1><p class="reader-meta">{html.escape(aid)}</p>'
             body += f'<p>{html.escape(outline.get("hook") or "")}</p><p>{html.escape(outline.get("takeaway") or "")}</p>'
-            return self._html(200, _page(title or aid, body + "".join(buttons) + script, self._app().token).encode())
+            return self._html(200, _page(title or aid, body + "".join(buttons) + READER_SCRIPT, self._app().token).encode())
         if parsed.path == "/api/section":
             qs = urllib.parse.parse_qs(parsed.query)
             try:
@@ -370,9 +567,11 @@ class ReaderApp:
         row = self.store.get_cache((aid, index, fp, PROMPT_VERSION))
         if not row:
             return 404, {"status": "failed", "error": "section has not been requested"}
-        return (200, {"status": row[0], "html": row[1]} if row[0] == "done"
-                else {"status": row[0], "error": row[2]} if row[0] == "failed"
-                else {"status": row[0]})
+        if row[0] == "done":
+            return _completed(row[1])
+        if row[0] == "failed":
+            return 200, {"status": "failed", "error": row[2]}
+        return 200, {"status": row[0]}
 
 
 def main():

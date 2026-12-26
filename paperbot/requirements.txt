@@ -1,0 +1,3 @@
+requests>=2.31.0
+PyMuPDF
+cos-python-sdk-v5
