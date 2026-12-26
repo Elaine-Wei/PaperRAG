@@ -119,7 +119,7 @@ class DeepSeekAuthorTests(unittest.TestCase):
         ]
 
     def test_prompt_version(self):
-        self.assertEqual("stage3b-v10", author.PROMPT_VERSION)
+        self.assertEqual("stage3b-v11", author.PROMPT_VERSION)
 
     def _prompts(self, request):
         outline = author.deterministic_page_plan(request)
@@ -558,7 +558,7 @@ class DeepSeekAuthorTests(unittest.TestCase):
         prompt = author.build_batch_prompt(self.request,
                                            author.deterministic_page_plan(self.request),
                                            list(author.SECTION_BATCHES[0]), self.request["page_texts"])
-        self.assertIn(author.BATCH_SHAPE_EXAMPLE, prompt)
+        self.assertIn(author._batch_shape_example(author.SECTION_BATCHES[0]), prompt)
         self.assertIn("建议6段以内", prompt)
 
     def test_batch_teaching_examples_are_merged_into_final_lesson(self):
@@ -725,6 +725,132 @@ class DeepSeekAuthorTests(unittest.TestCase):
         retry_prompt = http.calls[1][1]["json"]["messages"][1]["content"]
         self.assertIn("failed validation", retry_prompt)
         self.assertIn("\"sections\"", retry_prompt)
+
+    def test_batch_and_single_examples_satisfy_required_blocks(self):
+        groups = [
+            list(author.SECTION_BATCHES[1]),
+            ["mathematics"],
+            ["reproduction"],
+            ["experiment"],
+        ]
+        for requested in groups:
+            with self.subTest(requested=requested):
+                example = author._batch_shape_example(requested)
+                response = json.loads(example)
+                author._validate_batch(response, requested)
+                rows = {s["id"]: s for s in response["sections"]}
+                self.assertEqual(list(rows), requested)
+                if "mathematics" in rows:
+                    self.assertIn("formula", rows["mathematics"])
+                if "reproduction" in rows:
+                    code = rows["reproduction"]["code"]
+                    self.assertIsInstance(code, dict)
+                    self.assertEqual(code["execution_status"], "not_run")
+                prompt = author.build_batch_prompt(
+                    self.request,
+                    author.deterministic_page_plan(self.request),
+                    requested,
+                    self.request["page_texts"],
+                )
+                self.assertIn(example, prompt)
+
+    def test_shape_example_places_each_block_only_on_its_section(self):
+        response = json.loads(author._batch_shape_example(["method", "mathematics", "reproduction"]))
+        rows = {row["id"]: row for row in response["sections"]}
+        self.assertEqual(["method", "mathematics", "reproduction"], list(rows))
+        self.assertEqual(["mathematics"], [sid for sid, row in rows.items() if "formula" in row])
+        self.assertEqual(["reproduction"], [sid for sid, row in rows.items() if "code" in row])
+        self.assertFalse(any("table" in row for row in rows.values()))
+        experiment = json.loads(author._batch_shape_example(["experiment"]))["sections"][0]
+        self.assertIn("headers", experiment["table"])
+        self.assertIn("rows", experiment["table"])
+        author._validate_batch({"sections": [experiment], "teaching_examples": []}, ["experiment"])
+
+    def _schema_requests(self):
+        """(label, request) pairs covering the built-in and prepared schema branches."""
+        requests = [("builtin-fallback", self.request)]
+        synthetic = json.loads((BASE / "fixtures" / "synthetic_request.json").read_text(encoding="utf-8"))
+        requests.append(("synthetic-schema", dict(self.request, output_schema=synthetic["output_schema"])))
+        prepared = BASE.parent / "work/options-week3-A.v2.request.json"
+        schema = (json.loads(prepared.read_text(encoding="utf-8"))["output_schema"]
+                  if prepared.is_file() else None)
+        # None marks a missing local request; the caller skips only that subtest.
+        requests.append(("prepared-publication-schema",
+                         dict(self.request, output_schema=schema) if schema else None))
+        return requests
+
+    def _corrective_tail(self, requested, bad_section, request):
+        bad = {"sections": [bad_section], "teaching_examples": []}
+        http = FakeHTTP([FakeResponse(author.json.dumps(bad, ensure_ascii=False)),
+                         FakeResponse(author.json.dumps(batch_response(requested), ensure_ascii=False))])
+        with patch.dict("os.environ", {"DS_API_KEY": "fake-key"}, clear=False), patch("sys.stderr"):
+            result = author._batch_call(request, author.deterministic_page_plan(request), requested,
+                                        request["page_texts"], http, "fake-key", "model",
+                                        "https://example.test/v1", self.tmp / "cache",
+                                        "retry-" + requested[0])
+        self.assertEqual(2, len(http.calls))
+        self.assertEqual(requested, [row["id"] for row in result["sections"]])
+        retry_prompt = http.calls[1][1]["json"]["messages"][1]["content"]
+        self.assertIn("failed validation", retry_prompt)
+        marker = "\n必须遵守此形状示例："
+        self.assertIn(marker, retry_prompt)
+        return retry_prompt, retry_prompt.rsplit(marker, 1)[1]
+
+    def test_reproduction_retry_gets_nested_code_example(self):
+        for label, request in self._schema_requests():
+            with self.subTest(schema=label):
+                if request is None:
+                    self.skipTest("local prepared request missing: work/options-week3-A.v2.request.json")
+                bad = {"id": "reproduction", "title": "复现路径", "body": ["只有正文"]}
+                with self.assertRaisesRegex(ValueError, "section=reproduction field=code"):
+                    author._validate_batch({"sections": [bad]}, ["reproduction"])
+                retry_prompt, tail = self._corrective_tail(["reproduction"], bad, request)
+                self.assertNotIn("problem", tail)
+                self.assertNotIn('"id": "problem"', retry_prompt)
+                example = json.loads(tail)
+                self.assertEqual(["reproduction"], [row.get("id") for row in example["sections"]])
+                section = example["sections"][0]
+                self.assertIn("code", section)
+                for key in ("source", "explanations", "execution_status"):
+                    self.assertIn(key, section["code"])
+                self.assertEqual("not_run", section["code"]["execution_status"])
+                author._validate_batch(example, ["reproduction"])
+
+    def test_mathematics_retry_gets_nested_formula_example(self):
+        for label, request in self._schema_requests():
+            with self.subTest(schema=label):
+                if request is None:
+                    self.skipTest("local prepared request missing: work/options-week3-A.v2.request.json")
+                bad = {"id": "mathematics", "title": "数学基础", "body": ["只有正文"]}
+                with self.assertRaisesRegex(ValueError, "section=mathematics field=formula"):
+                    author._validate_batch({"sections": [bad]}, ["mathematics"])
+                retry_prompt, tail = self._corrective_tail(["mathematics"], bad, request)
+                self.assertNotIn("problem", tail)
+                self.assertNotIn('"id": "problem"', retry_prompt)
+                example = json.loads(tail)
+                self.assertEqual(["mathematics"], [row.get("id") for row in example["sections"]])
+                section = example["sections"][0]
+                self.assertIn("formula", section)
+                for key in ("expression", "symbols", "interpretation", "mathml"):
+                    self.assertIn(key, section["formula"])
+                author._validate_batch(example, ["mathematics"])
+
+    def test_integration_retry_gets_integration_example(self):
+        bad = integration_response()
+        del bad["score"]
+        http = FakeHTTP([FakeResponse(author.json.dumps(bad, ensure_ascii=False)),
+                         FakeResponse(author.json.dumps(integration_response(), ensure_ascii=False))])
+        with patch.dict("os.environ", {"DS_API_KEY": "fake-key"}, clear=False), patch("sys.stderr"):
+            author._call_with_retry("integration prompt", http, "fake-key", "model",
+                                    "https://example.test/v1",
+                                    validator=lambda value: author._validate_integration(value, self.request),
+                                    stage="integration", section_ids=author.MODEL_SECTION_IDS)
+        self.assertEqual(2, len(http.calls))
+        retry_prompt = http.calls[1][1]["json"]["messages"][1]["content"]
+        self.assertIn("failed validation", retry_prompt)
+        tail = retry_prompt.rsplit("\n必须遵守此形状示例：", 1)[1]
+        self.assertEqual(author.INTEGRATION_SHAPE_EXAMPLE, tail)
+        self.assertNotIn('"sections"', tail)
 
     def test_json_parse_error_reports_position_context_and_saves_it(self):
         http = FakeHTTP([FakeResponse('{"broken":}'), FakeResponse('{"broken":}')])

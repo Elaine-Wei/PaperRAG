@@ -253,6 +253,75 @@ class AuthoringScaffoldTests(unittest.TestCase):
         self.assertNotIn("327", audit["unmatched"])
         self.assertNotIn("343", audit["unmatched"])
 
+    @staticmethod
+    def _mathml_lesson(mathml):
+        return {"sections": [{"id": "mathematics", "title": "数学基础", "body": ["说明"],
+                              "formula": {"expression": "x", "symbols": ["x：变量"],
+                                          "interpretation": "含义", "mathml": mathml}}]}
+
+    def test_number_audit_ignores_mathml_namespace(self):
+        lesson = self._mathml_lesson('<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>')
+        audit = authoring.audit_numbers(lesson, ["paper without that year"])
+        self.assertEqual([], audit["unmatched"])
+        self.assertNotIn("1998", audit["checked"])
+
+    def test_number_audit_checks_mathml_text_content(self):
+        lesson = self._mathml_lesson('<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>1998</mn></math>')
+        self.assertEqual(["1998"], authoring.audit_numbers(lesson, ["paper without that year"])["unmatched"])
+
+    def test_number_audit_mathml_text_content_matching_paper_passes(self):
+        lesson = self._mathml_lesson('<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>1997</mn></math>')
+        audit = authoring.audit_numbers(lesson, ["the dataset starts in 1997"])
+        self.assertEqual([], audit["unmatched"])
+        self.assertEqual(["1997"], audit["checked"])
+
+    def test_number_audit_ignores_mathml_attribute_values(self):
+        lesson = self._mathml_lesson('<math xmlns="http://www.w3.org/1998/Math/MathML" '
+                                     'display="block" data-n="4321"><mi>x</mi></math>')
+        audit = authoring.audit_numbers(lesson, ["paper text"])
+        self.assertEqual([], audit["unmatched"])
+        self.assertNotIn("1998", audit["checked"])
+        self.assertNotIn("4321", audit["checked"])
+
+    def test_number_audit_body_numbers_outside_mathml_unchanged(self):
+        lesson = {"sections": [{"id": "method", "title": "方法", "body": ["样本始于1998年的数据"]}]}
+        self.assertEqual(["1998"], authoring.audit_numbers(lesson, ["paper text"])["unmatched"])
+        lesson = {"sections": [{"id": "method", "title": "方法",
+                                "body": ['<math xmlns="http://www.w3.org/1998/Math/MathML"></math>']}]}
+        self.assertEqual(["1998"], authoring.audit_numbers(lesson, ["paper text"])["unmatched"])
+
+    def test_number_audit_malformed_mathml_falls_back_to_text(self):
+        for mathml in ('<math><mn>1998</mn', '<math><mn>&#49;&#57;&#57;&#56;</mn'):
+            with self.subTest(mathml=mathml):
+                lesson = self._mathml_lesson(mathml)
+                self.assertEqual(["1998"], authoring.audit_numbers(lesson, ["paper text"])["unmatched"])
+        lesson = self._mathml_lesson('<math xmlns="http://www.w3.org/1998')
+        self.assertEqual([], authoring.audit_numbers(lesson, ["paper text"])["unmatched"])
+
+    def test_number_audit_regenerated_release_items_pass(self):
+        root = BASE.parent
+        publication_path = root / "work/release-regen/options-week3-A/publication.json"
+        request_path = root / "work/options-week3-A.v2.request.json"
+        cache_dir = BASE / ".cache" / "fulltext"
+        if not publication_path.is_file() or not request_path.is_file() or not cache_dir.is_dir():
+            self.skipTest("local regenerated release or fulltext cache missing: "
+                          "work/release-regen/options-week3-A/publication.json")
+        publication = json.loads(publication_path.read_text(encoding="utf-8"))
+        request = json.loads(request_path.read_text(encoding="utf-8"))
+        candidates = {c["paper_id"]: c for c in request["candidates"]}
+        self.assertEqual(3, len(publication["items"]))
+        for index, item in enumerate(publication["items"]):
+            with self.subTest(item=index, paper_id=item["paper_id"]):
+                candidate = candidates[item["paper_id"]]
+                sha = candidate["verification"]["pdf_sha256"]
+                if not (cache_dir / f"{sha}.json").is_file():
+                    self.skipTest(f"fulltext cache missing for {item['paper_id']}")
+                pages = authoring._cache_pages(candidate, cache_dir)
+                audit = authoring.audit_numbers(item["lesson"], pages,
+                                                candidate=candidate, request=request)
+                self.assertEqual([], audit["unmatched"])
+                self.assertEqual("pass", audit["status"])
+
     def test_formula_symbol_descriptions_use_tokens_and_sixty_percent_rule(self):
         formula = {"expression": "k + sigma = 1", "symbols": [
             "k：对数行权价，无量纲", "sigma: 波动率", "missing：未出现"],

@@ -9,6 +9,8 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import hashlib
+import html
+from html.parser import HTMLParser
 import json
 import re
 from pathlib import Path
@@ -189,6 +191,47 @@ def _number_is_present(token, paper_tokens):
     return decimal_form in paper_tokens
 
 
+# MathML is markup: tag names, attribute values and the namespace URL
+# (xmlns="http://www.w3.org/1998/Math/MathML", which the renderer adds anyway)
+# are not teaching text and must not be audited as numbers.  Only the text
+# content of the elements (<mn>, <mi>, <mtext>, bare text nodes) is returned,
+# so a number the model writes inside the formula is still checked.
+_MATHML_TAG = re.compile(r"<[^>]*>")
+_MATHML_OPEN_TAG = re.compile(r"<[^>]*$")
+_MATHML_LEAKED_TAG = re.compile(r"<[A-Za-z/!?]")
+
+
+class _MathMLText(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def _mathml_text(value):
+    """Return only the element text of a MathML string, never tags or attributes."""
+    text = str(value or "")
+    if "<" not in text:
+        return text
+    try:
+        parser = _MathMLText()
+        parser.feed(text)
+        parser.close()
+        parts = parser.parts
+    except Exception:
+        parts = None
+    # HTMLParser may hand back an unterminated tag as data; markup must never
+    # leak into the audited text, so fall back to stripping every tag.  A
+    # decoded &lt; operator alone is text, not a leaked tag.
+    if parts is None or any(_MATHML_LEAKED_TAG.search(part) for part in parts):
+        stripped = _MATHML_OPEN_TAG.sub(" ", _MATHML_TAG.sub(" ", text))
+        parts = [html.unescape(stripped)]
+    # Separate adjacent elements so <mn>19</mn><mn>98</mn> is not read as 1998.
+    return " ".join(part.strip() for part in parts if part.strip())
+
+
 def _lesson_text_without_teaching_examples(value, key=None):
     if isinstance(value, dict):
         if value.get("id") == "references":
@@ -210,6 +253,8 @@ def _lesson_text_without_teaching_examples(value, key=None):
         return result
     if isinstance(value, str) and value.lstrip().startswith("【教学示意】"):
         return []
+    if key == "mathml" and isinstance(value, str):
+        return [_mathml_text(value)]
     if key in ("question", "answer") and isinstance(value, str):
         if value.lstrip().startswith("【教学示意】"):
             return []

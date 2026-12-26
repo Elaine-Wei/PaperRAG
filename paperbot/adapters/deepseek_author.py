@@ -37,7 +37,7 @@ MAX_INTEGRATION_PROMPT_CHARS = 30_000
 MAX_PAGE_CHARS = 12_000
 # Bump whenever the deterministic page plan or any prompt changes; the batch
 # cache key does not include the plan algorithm itself.
-PROMPT_VERSION = "stage3b-v10"
+PROMPT_VERSION = "stage3b-v11"
 SECTION_IDS = (
     "orientation", "prerequisites", "problem", "method", "mathematics",
     "experiment", "limitations", "reproduction", "application", "discussion",
@@ -79,8 +79,25 @@ SECTION_TITLES = {
     "limitations": "局限与边界", "reproduction": "复现路径", "application": "应用映射",
     "discussion": "讨论", "quiz": "练习与测验", "references": "参考文献",
 }
-BATCH_SHAPE_EXAMPLE = ('{"sections":[{"id":"problem","title":"研究问题",'
-                       '"body":["第一段","第二段"]}],"teaching_examples":[]}')
+
+
+def _batch_shape_example(section_ids):
+    """Shape example for exactly the requested sections, with required blocks nested."""
+    rows = []
+    for sid in section_ids:
+        row = {"id": sid, "title": SECTION_TITLES[sid], "body": ["正文说明"]}
+        if sid == "mathematics":
+            row["formula"] = {"expression": "x", "symbols": ["x：变量"],
+                              "interpretation": "变量含义", "mathml": "<math><mi>x</mi></math>"}
+        elif sid == "reproduction":
+            row["code"] = {"source": "run_baseline()", "explanations": ["说明调用步骤"],
+                           "execution_status": "not_run"}
+        elif sid == "experiment":
+            row["table"] = {"headers": ["指标"], "rows": [["原文指标"]]}
+        rows.append(row)
+    return json.dumps({"sections": rows, "teaching_examples": []}, ensure_ascii=False)
+
+
 INTEGRATION_SHAPE_EXAMPLE = (
     '{"lesson":{"objectives":[],"prerequisites":[],"glossary":[],"quiz":{}},'
     '"score":{"relevance":0,"pedagogy":0,"method_evidence":0,'
@@ -618,9 +635,9 @@ def build_batch_prompt(request, plan, section_ids, page_texts, stage="batch"):
     shapes = {key: properties.get(key, {}) for key in ("formula", "table", "code")}
     if not all(shapes.values()):
         shapes = {
-            "formula": {"required": ["expression", "symbols", "interpretation"],
+            "formula": {"required": ["expression", "symbols", "interpretation", "mathml"],
                         "properties": {"expression": "string", "symbols": ["string"],
-                                       "interpretation": "string", "mathml": "optional string"}},
+                                       "interpretation": "string", "mathml": "string"}},
             "table": {"required": ["headers", "rows"], "properties":
                       {"headers": ["string"], "rows": [["string"]]}},
             "code": {"required": ["source", "explanations", "execution_status"],
@@ -648,7 +665,7 @@ def build_batch_prompt(request, plan, section_ids, page_texts, stage="batch"):
     role_budget = "3000-6000" if role == "core" else "1500-3000" if role == "supplement" else "按角色配置"
     section_budget = "300-600" if role == "core" else "120-300" if role == "supplement" else "按角色配置"
     preamble = (
-        "你是PaperBot教学作者。只为指定的section返回JSON，不要返回source_evidence、标题、作者或URL。"
+        "你是PaperBot教学作者。只为指定的section返回JSON，不要返回source_evidence、论文标题、作者或URL。"
         f"材料角色：{role_label}（{role}）；{_lesson_context(request)}。"
         f"十个正文section的中文字符目标：{role_budget}；每节约{section_budget}字；每个section建议6段以内；"
         "绝不能把supplement称为核心论文。"
@@ -656,20 +673,17 @@ def build_batch_prompt(request, plan, section_ids, page_texts, stage="batch"):
         "非论文数字或例子只能放入teaching_examples，且必须是"
         '{"label":"教学示意","text":"...","is_paper_result":false}。'
         "不要发明公式；只有页面文字中出现的公式才可返回expression、symbols和简单MathML。"
-        "可选块必须严格遵守以下来自output_schema.section的形状（symbols是字符串，不能返回formula_status；"
-        "code.execution_status只能为verified或not_run）：" + schema_text + "。"
+        "块与body同级，按下文分节要求填写（symbols是非空字符串数组，不能返回formula_status；"
+        "reproduction的code.execution_status只能为not_run）：" + schema_text + "。"
         "数学节必须有formula（expression、symbols字符串数组、interpretation、mathml），若论文无公式则首段以本项不适用：开头并说明原因；"
         "reproduction节必须恰好有一个code（source、explanations字符串数组、execution_status=not_run），不得把代码粘贴进正文；"
         "experiment节在论文报告数据或结果时必须有table（headers、rows），总结数据、指标和结果。"
-        "具体块示例：formula={expression:'x = 1',symbols:['x：变量'],interpretation:'含义',mathml:'<math>...</math>'}；"
-        "table={headers:['指标','结果'],rows:[['Sharpe','原文数值']]}; "
-        "code={source:'run_baseline()',explanations:['【教学示意】输入：示例数据','【教学示意】输出：示例结果'],execution_status:'not_run'}。"
         "body必须是非空字符串段落数组；不要写quiz或references，二者由代码生成。"
         "所有论文事实必须来自下列页面；已核验证据锚点可作为可靠定位，但仍要结合页面上下文。"
         "模型计算或自行编造的任何数字、 worked example、示例参数、中间值和quiz计算，"
         "只能放在以【教学示意】开头的段落或teaching_examples中；未标注数字必须来自论文页面并保持原文形式。"
         "每个section必须严格使用key为id（值只能是本批请求的section id），不能写section；"
-        "body必须是段落字符串数组，每个section建议6段以内。准确形状示例：" + BATCH_SHAPE_EXAMPLE + "。"
+        "body必须是段落字符串数组，每个section建议6段以内。仅示范结构，不照抄内容：" + _batch_shape_example(section_ids) + "。"
         "输出格式：{\"sections\":[...],\"teaching_examples\":[]}。\n"
         "本批section及问题：\n" + section_text + "\n"
         + anchor_text + "只读页面：\n"
@@ -943,10 +957,12 @@ def _call_with_retry(prompt, http_client, api_key, model, base_url, validator=No
                 _save_failed_response(stage, raw, reason)
                 last = reason
         if attempt == 0:
+            example = (INTEGRATION_SHAPE_EXAMPLE if stage.startswith("integration")
+                       else _batch_shape_example(section_ids))
             current_prompt = (prompt + "\n\n上一轮输出未通过校验。请只修正以下问题并重新返回完整JSON：\n" +
                               str(last) + "\n上一轮无效输出（最多2000字符）：\n" +
                               str((_LAST_CALL_META or {}).get("raw", ""))[:2000] +
-                              "\n必须遵守此形状示例：" + BATCH_SHAPE_EXAMPLE)
+                              "\n必须遵守此形状示例：" + example)
             last = None
     raise ValueError(f"DeepSeek author {last}")
 
