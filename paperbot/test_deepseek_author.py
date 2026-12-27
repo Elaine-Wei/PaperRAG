@@ -956,17 +956,33 @@ class DeepSeekAuthorTests(unittest.TestCase):
 
     def test_teaching_marker_must_start_its_paragraph(self):
         mid = self._marker_batch("论文定义了交叉量。【教学示意】若差值为 0.002，则结果为 0.002。")
-        with self.assertRaisesRegex(ValueError, r"section=method field=body\[1\]：【教学示意】必须位于段首并单独成段"):
+        with self.assertRaises(ValueError) as raised:
             author._validate_batch(mid, ["method"])
+        self.assertEqual("section=method field=body[1]：【教学示意】只能作为独立示意段落的开头；若只是说明标注规则，请删除这句话，正文不要出现【教学示意】字样", str(raised.exception))
+        meta = self._marker_batch("原文公式与教学补充推导分开标注；凡原文未给出的形式化，均以【教学示意】开头。")
+        meta["sections"][0]["body"].reverse()
+        with self.assertRaises(ValueError) as raised:
+            author._validate_batch(meta, ["method"])
+        self.assertEqual("section=method field=body[0]：【教学示意】只能作为独立示意段落的开头；若只是说明标注规则，请删除这句话，正文不要出现【教学示意】字样", str(raised.exception))
         author._validate_batch(self._marker_batch("  【教学示意】若差值为 0.002，则结果为 0.002。"), ["method"])
         author._validate_batch(self._marker_batch("论文定义了交叉量，没有示意数字。"), ["method"])
 
-    def test_section_level_teaching_examples_rejected_lesson_level_kept(self):
+    def test_section_level_teaching_examples_dropped_lesson_level_kept(self):
         example = {"label": "教学示意", "text": "示例", "is_paper_result": False}
+        hidden = {"label": "教学示意", "text": "SECTION-ONLY-EXAMPLE", "is_paper_result": False}
         response = batch_response(["method"])
-        response["sections"][0]["teaching_examples"] = [example]
-        with self.assertRaisesRegex(ValueError, "section=method field=teaching_examples：.*不要使用teaching_examples字段"):
-            author._validate_batch(response, ["method"])
+        response["sections"][0]["teaching_examples"] = [hidden]
+        with patch("sys.stderr") as stderr:
+            normal = author._validate_batch(response, ["method"])
+        self.assertNotIn("teaching_examples", normal["sections"][0])
+        self.assertEqual([], normal["teaching_examples"])
+        self.assertNotIn("SECTION-ONLY-EXAMPLE", json.dumps(normal, ensure_ascii=False))
+        self.assertIn("[author] dropped section-level teaching_examples id=method",
+                      "".join(c.args[0] for c in stderr.write.call_args_list))
+        self.assertIn("teaching_examples", response["sections"][0])  # caller's object untouched
+        # Chosen behaviour: the validator alone still rejects un-normalised input.
+        with self.assertRaisesRegex(ValueError, "section=method field=teaching_examples"):
+            author._validate_required_section_blocks(response["sections"][0])
         batch_level = batch_response(["method"])
         batch_level["teaching_examples"] = [example]
         author._validate_batch(batch_level, ["method"])
@@ -982,6 +998,7 @@ class DeepSeekAuthorTests(unittest.TestCase):
                                            list(author.SECTION_BATCHES[1]), self.request["page_texts"])
         self.assertIn("单独成段，且必须位于段首", prompt)
         self.assertIn("section对象内不得包含teaching_examples字段", prompt)
+        self.assertIn("正文不要提及或解释【教学示意】标记本身；只有真正的教学示意段落才以它开头。", prompt)
 
     def test_marker_error_reaches_corrective_retry(self):
         bad = self._marker_batch("论文定义了交叉量。【教学示意】若差值为 0.002。")
@@ -993,7 +1010,24 @@ class DeepSeekAuthorTests(unittest.TestCase):
                                "https://example.test/v1", self.tmp / "cache", "marker-retry")
         self.assertEqual(2, len(http.calls))
         retry_prompt = http.calls[1][1]["json"]["messages"][1]["content"]
-        self.assertIn("section=method field=body[1]：【教学示意】必须位于段首并单独成段", retry_prompt)
+        self.assertIn("section=method field=body[1]：【教学示意】只能作为独立示意段落的开头；若只是说明标注规则，请删除这句话，正文不要出现【教学示意】字样", retry_prompt)
+
+    def test_section_level_teaching_examples_pass_in_one_call(self):
+        requested = list(author.SECTION_BATCHES[1])
+        first = batch_response(requested)
+        for row in first["sections"]:
+            row["teaching_examples"] = [{"label": "教学示意", "text": "节内示例", "is_paper_result": False}]
+        http = FakeHTTP([FakeResponse(json.dumps(first, ensure_ascii=False))])
+        cache_dir = self.tmp / "cache"
+        with patch.dict("os.environ", {"DS_API_KEY": "fake-key"}, clear=False), patch("sys.stderr"):
+            result = author._batch_call(self.request, author.deterministic_page_plan(self.request), requested,
+                                        self.request["page_texts"], http, "fake-key", "model",
+                                        "https://example.test/v1", cache_dir, "one-call")
+        self.assertEqual(1, len(http.calls))
+        self.assertEqual(requested, [row["id"] for row in result["sections"]])
+        self.assertFalse(any("teaching_examples" in row for row in result["sections"]))
+        cached = json.loads(author._cache_path(cache_dir, self.request, "one-call", "model").read_text(encoding="utf-8"))
+        self.assertFalse(any("teaching_examples" in row for row in cached["response"]["sections"]))
 
     def test_cached_batch_with_mid_paragraph_marker_is_reauthored(self):
         cache_dir = self.tmp / "cache"

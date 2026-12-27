@@ -528,7 +528,8 @@ def _validate_required_section_blocks(section):
     for index, paragraph in enumerate(body):
         text = str(paragraph)
         if TEACHING_MARKER in text and not text.lstrip().startswith(TEACHING_MARKER):
-            raise ValueError(f"section={sid} field=body[{index}]：{TEACHING_MARKER}必须位于段首并单独成段")
+            raise ValueError(f"section={sid} field=body[{index}]：{TEACHING_MARKER}只能作为独立示意段落的开头；"
+                             f"若只是说明标注规则，请删除这句话，正文不要出现{TEACHING_MARKER}字样")
     if "teaching_examples" in section:
         raise ValueError(f"section={sid} field=teaching_examples：教学示例请写成以{TEACHING_MARKER}开头的独立段落，"
                          "不要使用teaching_examples字段")
@@ -578,6 +579,12 @@ def _normalise_batch(response, requested):
                 if len(paragraphs) > 8:
                     paragraphs = paragraphs[:7] + ["\n\n".join(paragraphs[7:])]
                 row["body"] = paragraphs
+            if "teaching_examples" in row:
+                # Section-level examples are never rendered; drop them rather
+                # than fail the batch.  Batch/lesson-level examples are kept.
+                row.pop("teaching_examples")
+                print(f"[author] dropped section-level teaching_examples id={row.get('id')}",
+                      file=sys.stderr, flush=True)
         rows.append(row)
     requested = list(requested)
     ids = [row.get("id") for row in rows if isinstance(row, dict)]
@@ -742,6 +749,7 @@ def build_batch_prompt(request, plan, section_ids, page_texts, stage="batch"):
         "模型计算或自行编造的任何数字、 worked example、示例参数、中间值和quiz计算，"
         "只能放在以【教学示意】开头的段落（单独成段，且必须位于段首）或顶层teaching_examples中；未标注数字必须来自论文页面并保持原文形式。"
         "section对象内不得包含teaching_examples字段。"
+        "正文不要提及或解释【教学示意】标记本身；只有真正的教学示意段落才以它开头。"
         "每个section必须严格使用key为id（值只能是本批请求的section id），不能写section；"
         "body必须是段落字符串数组，每个section建议6段以内。仅示范结构，不照抄内容：" + _batch_shape_example(section_ids) + "。"
         "输出格式：{\"sections\":[...],\"teaching_examples\":[]}。\n"
