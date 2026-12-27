@@ -31,7 +31,9 @@ SECTION_IDS = (
     "experiment", "limitations", "reproduction", "application", "discussion",
     "quiz", "references",
 )
-PROMPT_VERSION = "stage3a-v2"
+# Part of every outer checkpoint key.  Bump it whenever the author adapter's
+# prompt or output contract changes, or old checkpoints are reused silently.
+PROMPT_VERSION = "stage3a-v3"
 
 
 def _verification_for_publication(value):
@@ -309,10 +311,15 @@ def audit_formulas(lesson, page_texts):
     # This is intentionally a weak lexical check, not proof that the formula
     # was extracted or transcribed mathematically correctly.
     for section in lesson.get("sections", []) if isinstance(lesson, dict) else []:
-        formula = section.get("formula") if isinstance(section, dict) else None
-        if not isinstance(formula, dict):
+        if not isinstance(section, dict):
             continue
-        formula["formula_status"] = "verified_from_text" if _formula_verified(formula, page_texts) else "needs_review"
+        blocks = [section.get("formula")]
+        if isinstance(section.get("formulas"), list):
+            blocks.extend(section["formulas"])
+        for formula in blocks:
+            if not isinstance(formula, dict):
+                continue
+            formula["formula_status"] = "verified_from_text" if _formula_verified(formula, page_texts) else "needs_review"
 
 
 def _copy_candidate_fields(candidate, request, fields, page_texts):

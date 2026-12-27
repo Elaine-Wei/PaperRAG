@@ -1,0 +1,243 @@
+{
+ "schema_version": "1.0",
+ "group_id": "options",
+ "week": 3,
+ "batch": "A",
+ "release_id": "options-week3-A-synthetic-formulas",
+ "theme": "合成多公式渲染测试",
+ "items": [
+  {
+   "paper_id": "synthetic:formulas",
+   "role": "core",
+   "material_type": "synthetic",
+   "title": "Synthetic Multi-Formula Lesson",
+   "authors": [
+    "Synthetic Author"
+   ],
+   "first_publication_date": "2026-01-01",
+   "source_url": "https://example.org/synthetic",
+   "presenter": "Synthetic Presenter",
+   "verification": {
+    "source_evidence": []
+   },
+   "score": {
+    "relevance": 1,
+    "pedagogy": 1,
+    "method_evidence": 1,
+    "readability_transparency": 1,
+    "complementarity": 1
+   },
+   "score_evidence": {
+    "relevance": "合成依据",
+    "pedagogy": "合成依据",
+    "method_evidence": "合成依据",
+    "readability_transparency": "合成依据",
+    "complementarity": "合成依据"
+   },
+   "total_score": 5,
+   "lesson": {
+    "objectives": [
+     "合成目标"
+    ],
+    "glossary": [
+     {
+      "en": "synthetic",
+      "zh": "合成",
+      "explanation": "测试"
+     }
+    ],
+    "teaching_examples": [],
+    "sections": [
+     {
+      "id": "orientation",
+      "title": "学习定位",
+      "body": [
+       "合成教学段落：学习定位。"
+      ]
+     },
+     {
+      "id": "prerequisites",
+      "title": "先修知识",
+      "body": [
+       "合成教学段落：先修知识。"
+      ]
+     },
+     {
+      "id": "problem",
+      "title": "研究问题",
+      "body": [
+       "合成教学段落：研究问题。"
+      ]
+     },
+     {
+      "id": "method",
+      "title": "研究方法",
+      "body": [
+       "方法先定义合成曲线，见式(1)。",
+       "随后说明校准步骤。"
+      ],
+      "formulas": [
+       {
+        "expression": "v_t = v_0 + kt",
+        "symbols": [
+         "v_t：合成量",
+         "k：合成斜率"
+        ],
+        "interpretation": "合成曲线随时间线性变化。",
+        "after_paragraph": 0,
+        "mathml": "<math><msub><mi>v</mi><mi>t</mi></msub><mo>=</mo><msub><mi>v</mi><mn>0</mn></msub><mo>+</mo><mi>k</mi><mi>t</mi></math>",
+        "formula_status": "verified_from_text"
+       }
+      ]
+     },
+     {
+      "id": "mathematics",
+      "title": "数学基础",
+      "body": [
+       "第一段引出式(1)，给出合成总方差。",
+       "第二段引出式(2)，这是一条很长的合成多项式。",
+       "第三段解释两式的关系。",
+       "第四段总结。"
+      ],
+      "formula": {
+       "expression": "\\theta_t = s^2 t",
+       "symbols": [
+        "θ_t：合成总方差",
+        "\\hat{C}_j(K)：合成价格"
+       ],
+       "interpretation": "旧单块字段，未锚定，排在最后。",
+       "mathml": "<math><msub><mi>θ</mi><mi>t</mi></msub><mo>=</mo><msup><mi>s</mi><mn>2</mn></msup><mi>t</mi></math>",
+       "formula_status": "verified_from_text"
+      },
+      "formulas": [
+       {
+        "expression": "w_t = \\theta_t / 2",
+        "symbols": [
+         "w_t：合成量"
+        ],
+        "interpretation": "锚定在第一段之后。",
+        "after_paragraph": 0,
+        "formula_status": "verified_from_text",
+        "mathml": "<math><msub><mi>w</mi><mi>t</mi></msub><mo>=</mo><mfrac><msub><mi>θ</mi><mi>t</mi></msub><mn>2</mn></mfrac></math>"
+       },
+       {
+        "expression": "p(x) = a_0 + a_1 x^1 + a_2 x^2 + a_3 x^3 + a_4 x^4 + a_5 x^5 + a_6 x^6 + a_7 x^7 + a_8 x^8 + a_9 x^9 + a_10 x^10 + a_11 x^11 + a_12 x^12 + a_13 x^13 + a_14 x^14",
+        "symbols": [
+         "a_i：合成系数"
+        ],
+        "interpretation": "很宽的合成公式，用来检查375px下的横向滚动。",
+        "after_paragraph": 1,
+        "formula_status": "needs_review",
+        "mathml": "<math><mi>p</mi><mo>(</mo><mi>x</mi><mo>)</mo><mo>=</mo><msub><mi>a</mi><mn>0</mn></msub><mo>+</mo><msub><mi>a</mi><mn>1</mn></msub><msup><mi>x</mi><mn>1</mn></msup><mo>+</mo><msub><mi>a</mi><mn>2</mn></msub><msup><mi>x</mi><mn>2</mn></msup><mo>+</mo><msub><mi>a</mi><mn>3</mn></msub><msup><mi>x</mi><mn>3</mn></msup><mo>+</mo><msub><mi>a</mi><mn>4</mn></msub><msup><mi>x</mi><mn>4</mn></msup><mo>+</mo><msub><mi>a</mi><mn>5</mn></msub><msup><mi>x</mi><mn>5</mn></msup><mo>+</mo><msub><mi>a</mi><mn>6</mn></msub><msup><mi>x</mi><mn>6</mn></msup><mo>+</mo><msub><mi>a</mi><mn>7</mn></msub><msup><mi>x</mi><mn>7</mn></msup><mo>+</mo><msub><mi>a</mi><mn>8</mn></msub><msup><mi>x</mi><mn>8</mn></msup><mo>+</mo><msub><mi>a</mi><mn>9</mn></msub><msup><mi>x</mi><mn>9</mn></msup><mo>+</mo><msub><mi>a</mi><mn>10</mn></msub><msup><mi>x</mi><mn>10</mn></msup><mo>+</mo><msub><mi>a</mi><mn>11</mn></msub><msup><mi>x</mi><mn>11</mn></msup><mo>+</mo><msub><mi>a</mi><mn>12</mn></msub><msup><mi>x</mi><mn>12</mn></msup><mo>+</mo><msub><mi>a</mi><mn>13</mn></msub><msup><mi>x</mi><mn>13</mn></msup><mo>+</mo><msub><mi>a</mi><mn>14</mn></msub><msup><mi>x</mi><mn>14</mn></msup></math>"
+       },
+       {
+        "expression": "z = 1",
+        "symbols": [
+         "z：被拒绝的MathML示例"
+        ],
+        "interpretation": "MathML含不允许的标签，应显示源码。",
+        "after_paragraph": 2,
+        "formula_status": "needs_review",
+        "mathml": "<math><semantics><mi>z</mi></semantics></math>"
+       }
+      ]
+     },
+     {
+      "id": "experiment",
+      "title": "实验与结果",
+      "body": [
+       "合成教学段落：实验与结果。"
+      ],
+      "table": {
+       "headers": [
+        "指标",
+        "结果"
+       ],
+       "rows": [
+        [
+         "合成指标",
+         "合成结果"
+        ]
+       ]
+      }
+     },
+     {
+      "id": "limitations",
+      "title": "局限与边界",
+      "body": [
+       "合成教学段落：局限与边界。"
+      ]
+     },
+     {
+      "id": "reproduction",
+      "title": "复现路径",
+      "body": [
+       "合成教学段落：复现路径。"
+      ],
+      "code": {
+       "source": "print('synthetic')",
+       "explanations": [
+        "【教学示意】合成说明"
+       ],
+       "execution_status": "not_run"
+      }
+     },
+     {
+      "id": "application",
+      "title": "应用映射",
+      "body": [
+       "合成教学段落：应用映射。"
+      ]
+     },
+     {
+      "id": "discussion",
+      "title": "讨论",
+      "body": [
+       "合成教学段落：讨论。"
+      ]
+     },
+     {
+      "id": "quiz",
+      "title": "练习与测验",
+      "body": [
+       "合成教学段落：练习与测验。"
+      ],
+      "questions": [
+       {
+        "question": "合成问题0",
+        "answer": "合成回答"
+       },
+       {
+        "question": "合成问题1",
+        "answer": "合成回答"
+       },
+       {
+        "question": "合成问题2",
+        "answer": "合成回答"
+       },
+       {
+        "question": "合成问题3",
+        "answer": "合成回答"
+       },
+       {
+        "question": "合成问题4",
+        "answer": "合成回答"
+       },
+       {
+        "question": "合成问题5",
+        "answer": "合成回答"
+       }
+      ]
+     },
+     {
+      "id": "references",
+      "title": "参考文献",
+      "body": [
+       "合成教学段落：参考文献。"
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

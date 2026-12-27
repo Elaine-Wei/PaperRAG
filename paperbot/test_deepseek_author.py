@@ -119,7 +119,7 @@ class DeepSeekAuthorTests(unittest.TestCase):
         ]
 
     def test_prompt_version(self):
-        self.assertEqual("stage3b-v11", author.PROMPT_VERSION)
+        self.assertEqual("stage3b-v12", author.PROMPT_VERSION)
 
     def _prompts(self, request):
         outline = author.deterministic_page_plan(request)
@@ -741,7 +741,7 @@ class DeepSeekAuthorTests(unittest.TestCase):
                 rows = {s["id"]: s for s in response["sections"]}
                 self.assertEqual(list(rows), requested)
                 if "mathematics" in rows:
-                    self.assertIn("formula", rows["mathematics"])
+                    self.assertEqual(2, len(rows["mathematics"]["formulas"]))
                 if "reproduction" in rows:
                     code = rows["reproduction"]["code"]
                     self.assertIsInstance(code, dict)
@@ -758,7 +758,8 @@ class DeepSeekAuthorTests(unittest.TestCase):
         response = json.loads(author._batch_shape_example(["method", "mathematics", "reproduction"]))
         rows = {row["id"]: row for row in response["sections"]}
         self.assertEqual(["method", "mathematics", "reproduction"], list(rows))
-        self.assertEqual(["mathematics"], [sid for sid, row in rows.items() if "formula" in row])
+        self.assertEqual(["method", "mathematics"], [sid for sid, row in rows.items() if "formulas" in row])
+        self.assertFalse(any("formula" in row for row in rows.values()))
         self.assertEqual(["reproduction"], [sid for sid, row in rows.items() if "code" in row])
         self.assertFalse(any("table" in row for row in rows.values()))
         experiment = json.loads(author._batch_shape_example(["experiment"]))["sections"][0]
@@ -792,7 +793,7 @@ class DeepSeekAuthorTests(unittest.TestCase):
         self.assertEqual(requested, [row["id"] for row in result["sections"]])
         retry_prompt = http.calls[1][1]["json"]["messages"][1]["content"]
         self.assertIn("failed validation", retry_prompt)
-        marker = "\n必须遵守此形状示例："
+        marker = "\n必须遵守此形状示例（仅示范结构，不照抄内容）："
         self.assertIn(marker, retry_prompt)
         return retry_prompt, retry_prompt.rsplit(marker, 1)[1]
 
@@ -830,9 +831,10 @@ class DeepSeekAuthorTests(unittest.TestCase):
                 example = json.loads(tail)
                 self.assertEqual(["mathematics"], [row.get("id") for row in example["sections"]])
                 section = example["sections"][0]
-                self.assertIn("formula", section)
-                for key in ("expression", "symbols", "interpretation", "mathml"):
-                    self.assertIn(key, section["formula"])
+                self.assertEqual(2, len(section["formulas"]))
+                for block in section["formulas"]:
+                    for key in ("expression", "symbols", "interpretation", "mathml", "after_paragraph"):
+                        self.assertIn(key, block)
                 author._validate_batch(example, ["mathematics"])
 
     def test_integration_retry_gets_integration_example(self):
@@ -848,9 +850,208 @@ class DeepSeekAuthorTests(unittest.TestCase):
         self.assertEqual(2, len(http.calls))
         retry_prompt = http.calls[1][1]["json"]["messages"][1]["content"]
         self.assertIn("failed validation", retry_prompt)
-        tail = retry_prompt.rsplit("\n必须遵守此形状示例：", 1)[1]
+        tail = retry_prompt.rsplit("\n必须遵守此形状示例（仅示范结构，不照抄内容）：", 1)[1]
         self.assertEqual(author.INTEGRATION_SHAPE_EXAMPLE, tail)
         self.assertNotIn('"sections"', tail)
+
+    @staticmethod
+    def _formula_block(expression="x_t", after=None):
+        block = {"expression": expression, "symbols": ["x_t：变量"], "interpretation": "含义",
+                 "mathml": "<math><msub><mi>x</mi><mi>t</mi></msub></math>"}
+        if after is not None:
+            block["after_paragraph"] = after
+        return block
+
+    def _formulas_section(self, sid="method", formulas=None, body=None):
+        return {"id": sid, "title": author.SECTION_TITLES[sid], "body": body or ["段一", "段二", "段三"],
+                "formulas": formulas}
+
+    def test_formulas_blocks_are_validated_like_formula(self):
+        valid = self._formulas_section(formulas=[self._formula_block(after=0), self._formula_block(after=2),
+                                                 self._formula_block()])
+        author._validate_batch({"sections": [valid]}, ["method"])
+        bad_cases = {
+            "empty": [],
+            "five": [self._formula_block() for _ in range(5)],
+            "not-a-list": self._formula_block(),
+            "string-anchor": [self._formula_block(after="1")],
+            "bool-anchor": [self._formula_block(after=True)],
+            "negative-anchor": [self._formula_block(after=-1)],
+            "out-of-range-anchor": [self._formula_block(after=3)],
+            "missing-mathml": [{k: v for k, v in self._formula_block().items() if k != "mathml"}],
+            "missing-interpretation": [{k: v for k, v in self._formula_block().items() if k != "interpretation"}],
+            "model-formula-status": [dict(self._formula_block(), formula_status="verified_from_text")],
+            "non-string-symbol": [dict(self._formula_block(), symbols=[1])],
+        }
+        for label, formulas in bad_cases.items():
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(ValueError, "formulas"):
+                    author._validate_batch({"sections": [self._formulas_section(formulas=formulas)]}, ["method"])
+        anchored_single = {"id": "method", "title": "研究方法", "body": ["段一"],
+                           "formula": self._formula_block(after=1)}
+        with self.assertRaisesRegex(ValueError, "formula.after_paragraph"):
+            author._validate_batch({"sections": [anchored_single]}, ["method"])
+
+    def test_mathematics_accepts_formulas_or_not_applicable_only(self):
+        only_formulas = self._formulas_section("mathematics", formulas=[self._formula_block(after=0)])
+        author._validate_batch({"sections": [only_formulas]}, ["mathematics"])
+        not_applicable = {"id": "mathematics", "title": "数学基础", "body": ["本项不适用：论文没有公式。"]}
+        author._validate_batch({"sections": [not_applicable]}, ["mathematics"])
+        neither = {"id": "mathematics", "title": "数学基础", "body": ["只有正文"]}
+        with self.assertRaisesRegex(ValueError, "section=mathematics field=formula"):
+            author._validate_batch({"sections": [neither]}, ["mathematics"])
+        with self.assertRaisesRegex(ValueError, "formulas"):
+            author._validate_batch({"sections": [self._formulas_section("mathematics", formulas=[])]},
+                                   ["mathematics"])
+        with self.assertRaisesRegex(ValueError, "section=mathematics field=formula"):
+            author._validate_required_section_blocks(self._formulas_section("mathematics", formulas=[]))
+
+    def test_batch_prompt_teaches_formulas_rules_and_strips_status(self):
+        requested = list(author.SECTION_BATCHES[1])
+        for label, request in self._schema_requests():
+            with self.subTest(schema=label):
+                if request is None:
+                    self.skipTest("local prepared request missing: work/options-week3-A.v2.request.json")
+                schema = (((request.get("output_schema") or {}).get("$defs") or {}).get("section") or {})
+                self.assertNotIn("formulas", schema.get("properties") or {})
+                prompt = author.build_batch_prompt(request, author.deterministic_page_plan(request),
+                                                   requested, request["page_texts"])
+                for phrase in ('"formulas"', '"after_paragraph"', '"maxItems": 4',
+                               "数字与术语逐字保持；公式放入formulas块",
+                               "公式只能写在公式块中", "不得以压平文本写进body段落", "式(n)",
+                               "每个body段落约150字以内，且最多引用一个公式",
+                               "逐个符号的解释写进该公式块的symbols",
+                               "用after_paragraph（从0开始的body段落下标）", "每节最多4个公式块",
+                               "method和mathematics的关键公式必须使用公式块",
+                               "只有页面文字中出现的公式才可写入公式块",
+                               "θ_t，不写θt", "仅示范结构，不照抄内容"):
+                    self.assertIn(phrase, prompt)
+                self.assertNotIn("论文中的每个数字、符号和技术术语必须逐字保持", prompt)
+                self.assertNotIn('"formula_status"', prompt)
+                example = author._batch_shape_example(requested)
+                self.assertIn(example, prompt)
+                rows = {row["id"]: row for row in json.loads(example)["sections"]}
+                self.assertEqual([0, 1], [b["after_paragraph"] for b in rows["mathematics"]["formulas"]])
+        for ids in [*author.SECTION_BATCHES, *[[sid] for sid in author.MODEL_SECTION_IDS]]:
+            with self.subTest(example=ids):
+                author._validate_batch(json.loads(author._batch_shape_example(list(ids))), list(ids))
+
+    def test_retry_prompt_label_carries_no_copy_caveat(self):
+        bad = {"sections": [{"id": "mathematics", "title": "数学基础", "body": ["只有正文"]}]}
+        good = json.loads(author._batch_shape_example(["mathematics"]))
+        http = FakeHTTP([FakeResponse(json.dumps(bad, ensure_ascii=False)),
+                         FakeResponse(json.dumps(good, ensure_ascii=False))])
+        with patch.dict("os.environ", {"DS_API_KEY": "fake-key"}, clear=False), patch("sys.stderr"):
+            author._call_with_retry("prompt", http, "fake-key", "model", "https://example.test/v1",
+                                    validator=lambda value: author._validate_batch(value, ["mathematics"]),
+                                    stage="batch-1", section_ids=["mathematics"])
+        retry_prompt = http.calls[1][1]["json"]["messages"][1]["content"]
+        self.assertIn("\n必须遵守此形状示例（仅示范结构，不照抄内容）：" + author._batch_shape_example(["mathematics"]),
+                      retry_prompt)
+
+    def _marker_batch(self, paragraph, sid="method"):
+        response = batch_response([sid])
+        response["sections"][0]["body"] = ["原文说明。", paragraph]
+        return response
+
+    def test_teaching_marker_must_start_its_paragraph(self):
+        mid = self._marker_batch("论文定义了交叉量。【教学示意】若差值为 0.002，则结果为 0.002。")
+        with self.assertRaises(ValueError) as raised:
+            author._validate_batch(mid, ["method"])
+        self.assertEqual("section=method field=body[1]：【教学示意】只能作为独立示意段落的开头；若只是说明标注规则，请删除这句话，正文不要出现【教学示意】字样", str(raised.exception))
+        meta = self._marker_batch("原文公式与教学补充推导分开标注；凡原文未给出的形式化，均以【教学示意】开头。")
+        meta["sections"][0]["body"].reverse()
+        with self.assertRaises(ValueError) as raised:
+            author._validate_batch(meta, ["method"])
+        self.assertEqual("section=method field=body[0]：【教学示意】只能作为独立示意段落的开头；若只是说明标注规则，请删除这句话，正文不要出现【教学示意】字样", str(raised.exception))
+        author._validate_batch(self._marker_batch("  【教学示意】若差值为 0.002，则结果为 0.002。"), ["method"])
+        author._validate_batch(self._marker_batch("论文定义了交叉量，没有示意数字。"), ["method"])
+
+    def test_section_level_teaching_examples_dropped_lesson_level_kept(self):
+        example = {"label": "教学示意", "text": "示例", "is_paper_result": False}
+        hidden = {"label": "教学示意", "text": "SECTION-ONLY-EXAMPLE", "is_paper_result": False}
+        response = batch_response(["method"])
+        response["sections"][0]["teaching_examples"] = [hidden]
+        with patch("sys.stderr") as stderr:
+            normal = author._validate_batch(response, ["method"])
+        self.assertNotIn("teaching_examples", normal["sections"][0])
+        self.assertEqual([], normal["teaching_examples"])
+        self.assertNotIn("SECTION-ONLY-EXAMPLE", json.dumps(normal, ensure_ascii=False))
+        self.assertIn("[author] dropped section-level teaching_examples id=method",
+                      "".join(c.args[0] for c in stderr.write.call_args_list))
+        self.assertIn("teaching_examples", response["sections"][0])  # caller's object untouched
+        # Chosen behaviour: the validator alone still rejects un-normalised input.
+        with self.assertRaisesRegex(ValueError, "section=method field=teaching_examples"):
+            author._validate_required_section_blocks(response["sections"][0])
+        batch_level = batch_response(["method"])
+        batch_level["teaching_examples"] = [example]
+        author._validate_batch(batch_level, ["method"])
+        integration = integration_response()
+        integration["lesson"]["teaching_examples"] = [example]
+        author._validate_integration(integration, self.request)
+        final = author._assemble_sections([batch_response(list(b)) for b in author.SECTION_BATCHES],
+                                          self.request, self.request["page_texts"], integration)
+        self.assertEqual([example], author._validate_final(final)["lesson"]["teaching_examples"])
+
+    def test_batch_prompt_states_marker_and_section_field_rules(self):
+        prompt = author.build_batch_prompt(self.request, author.deterministic_page_plan(self.request),
+                                           list(author.SECTION_BATCHES[1]), self.request["page_texts"])
+        self.assertIn("单独成段，且必须位于段首", prompt)
+        self.assertIn("section对象内不得包含teaching_examples字段", prompt)
+        self.assertIn("正文不要提及或解释【教学示意】标记本身；只有真正的教学示意段落才以它开头。", prompt)
+
+    def test_marker_error_reaches_corrective_retry(self):
+        bad = self._marker_batch("论文定义了交叉量。【教学示意】若差值为 0.002。")
+        http = FakeHTTP([FakeResponse(json.dumps(bad, ensure_ascii=False)),
+                         FakeResponse(json.dumps(batch_response(["method"]), ensure_ascii=False))])
+        with patch.dict("os.environ", {"DS_API_KEY": "fake-key"}, clear=False), patch("sys.stderr"):
+            author._batch_call(self.request, author.deterministic_page_plan(self.request), ["method"],
+                               self.request["page_texts"], http, "fake-key", "model",
+                               "https://example.test/v1", self.tmp / "cache", "marker-retry")
+        self.assertEqual(2, len(http.calls))
+        retry_prompt = http.calls[1][1]["json"]["messages"][1]["content"]
+        self.assertIn("section=method field=body[1]：【教学示意】只能作为独立示意段落的开头；若只是说明标注规则，请删除这句话，正文不要出现【教学示意】字样", retry_prompt)
+
+    def test_section_level_teaching_examples_pass_in_one_call(self):
+        requested = list(author.SECTION_BATCHES[1])
+        first = batch_response(requested)
+        for row in first["sections"]:
+            row["teaching_examples"] = [{"label": "教学示意", "text": "节内示例", "is_paper_result": False}]
+        http = FakeHTTP([FakeResponse(json.dumps(first, ensure_ascii=False))])
+        cache_dir = self.tmp / "cache"
+        with patch.dict("os.environ", {"DS_API_KEY": "fake-key"}, clear=False), patch("sys.stderr"):
+            result = author._batch_call(self.request, author.deterministic_page_plan(self.request), requested,
+                                        self.request["page_texts"], http, "fake-key", "model",
+                                        "https://example.test/v1", cache_dir, "one-call")
+        self.assertEqual(1, len(http.calls))
+        self.assertEqual(requested, [row["id"] for row in result["sections"]])
+        self.assertFalse(any("teaching_examples" in row for row in result["sections"]))
+        cached = json.loads(author._cache_path(cache_dir, self.request, "one-call", "model").read_text(encoding="utf-8"))
+        self.assertFalse(any("teaching_examples" in row for row in cached["response"]["sections"]))
+
+    def test_cached_batch_with_mid_paragraph_marker_is_reauthored(self):
+        cache_dir = self.tmp / "cache"
+        requested = ["method"]
+        path = author._cache_path(cache_dir, self.request, "cached-marker", "model")
+        stale = self._marker_batch("论文定义了交叉量。【教学示意】若差值为 0.002。")
+        author._write_cache(path, stale, "cached-marker")
+        fresh = batch_response(requested)
+        fresh["sections"][0]["body"] = ["原文说明。", "【教学示意】若差值为 0.002。"]
+        http = FakeHTTP([FakeResponse(json.dumps(fresh, ensure_ascii=False))])
+        with patch.dict("os.environ", {"DS_API_KEY": "fake-key"}, clear=False), patch("sys.stderr") as stderr:
+            result = author._batch_call(self.request, author.deterministic_page_plan(self.request), requested,
+                                        self.request["page_texts"], http, "fake-key", "model",
+                                        "https://example.test/v1", cache_dir, "cached-marker")
+        self.assertEqual(1, len(http.calls))
+        self.assertEqual(fresh["sections"][0]["body"], result["sections"][0]["body"])
+        self.assertIn("invalid cache", "".join(c.args[0] for c in stderr.write.call_args_list))
+        rewritten = json.loads(path.read_text(encoding="utf-8"))["response"]
+        self.assertEqual(fresh["sections"][0]["body"], rewritten["sections"][0]["body"])
+        second = FakeHTTP([])
+        author._batch_call(self.request, author.deterministic_page_plan(self.request), requested,
+                           self.request["page_texts"], second, "fake-key", "model",
+                           "https://example.test/v1", cache_dir, "cached-marker")
+        self.assertEqual([], second.calls)
 
     def test_json_parse_error_reports_position_context_and_saves_it(self):
         http = FakeHTTP([FakeResponse('{"broken":}'), FakeResponse('{"broken":}')])

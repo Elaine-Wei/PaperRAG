@@ -120,6 +120,34 @@
             }
           }
         },
+        "formulas": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": [
+              "expression",
+              "symbols",
+              "interpretation",
+              "mathml",
+              "formula_status"
+            ],
+            "properties": {
+              "expression": {"type": "string", "minLength": 1},
+              "symbols": {"type": "array", "minItems": 1},
+              "interpretation": {"type": "string", "minLength": 1},
+              "mathml": {"type": "string", "minLength": 1},
+              "formula_status": {
+                "enum": [
+                  "verified_from_text",
+                  "needs_review"
+                ]
+              },
+              "after_paragraph": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
         "code": {
           "type": "object",
           "required": [
