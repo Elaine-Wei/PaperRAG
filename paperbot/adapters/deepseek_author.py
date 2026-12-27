@@ -516,9 +516,22 @@ def _validate_optional_blocks(section):
             raise ValueError("code.execution_status必须为verified或not_run")
 
 
+TEACHING_MARKER = "【教学示意】"
+
+
 def _validate_required_section_blocks(section):
     sid = section.get("id")
     body = section.get("body") or []
+    # The number audit exempts only paragraphs that START with the marker, so a
+    # mid-paragraph illustration would be audited as paper text (and is unclear
+    # to readers); section-level teaching_examples are never rendered.
+    for index, paragraph in enumerate(body):
+        text = str(paragraph)
+        if TEACHING_MARKER in text and not text.lstrip().startswith(TEACHING_MARKER):
+            raise ValueError(f"section={sid} field=body[{index}]：{TEACHING_MARKER}必须位于段首并单独成段")
+    if "teaching_examples" in section:
+        raise ValueError(f"section={sid} field=teaching_examples：教学示例请写成以{TEACHING_MARKER}开头的独立段落，"
+                         "不要使用teaching_examples字段")
     if sid == "mathematics" and section.get("formula") is None and not section.get("formulas"):
         if not body or not str(body[0]).lstrip().startswith("本项不适用："):
             raise ValueError("section=mathematics field=formula：必须提供formula或非空formulas公式块，或首段以本项不适用：开头说明无公式")
@@ -727,7 +740,8 @@ def build_batch_prompt(request, plan, section_ids, page_texts, stage="batch"):
         "body必须是非空字符串段落数组；不要写quiz或references，二者由代码生成。"
         "所有论文事实必须来自下列页面；已核验证据锚点可作为可靠定位，但仍要结合页面上下文。"
         "模型计算或自行编造的任何数字、 worked example、示例参数、中间值和quiz计算，"
-        "只能放在以【教学示意】开头的段落或teaching_examples中；未标注数字必须来自论文页面并保持原文形式。"
+        "只能放在以【教学示意】开头的段落（单独成段，且必须位于段首）或顶层teaching_examples中；未标注数字必须来自论文页面并保持原文形式。"
+        "section对象内不得包含teaching_examples字段。"
         "每个section必须严格使用key为id（值只能是本批请求的section id），不能写section；"
         "body必须是段落字符串数组，每个section建议6段以内。仅示范结构，不照抄内容：" + _batch_shape_example(section_ids) + "。"
         "输出格式：{\"sections\":[...],\"teaching_examples\":[]}。\n"

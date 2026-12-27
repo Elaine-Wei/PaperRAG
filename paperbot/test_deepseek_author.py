@@ -949,6 +949,76 @@ class DeepSeekAuthorTests(unittest.TestCase):
         self.assertIn("\n必须遵守此形状示例（仅示范结构，不照抄内容）：" + author._batch_shape_example(["mathematics"]),
                       retry_prompt)
 
+    def _marker_batch(self, paragraph, sid="method"):
+        response = batch_response([sid])
+        response["sections"][0]["body"] = ["原文说明。", paragraph]
+        return response
+
+    def test_teaching_marker_must_start_its_paragraph(self):
+        mid = self._marker_batch("论文定义了交叉量。【教学示意】若差值为 0.002，则结果为 0.002。")
+        with self.assertRaisesRegex(ValueError, r"section=method field=body\[1\]：【教学示意】必须位于段首并单独成段"):
+            author._validate_batch(mid, ["method"])
+        author._validate_batch(self._marker_batch("  【教学示意】若差值为 0.002，则结果为 0.002。"), ["method"])
+        author._validate_batch(self._marker_batch("论文定义了交叉量，没有示意数字。"), ["method"])
+
+    def test_section_level_teaching_examples_rejected_lesson_level_kept(self):
+        example = {"label": "教学示意", "text": "示例", "is_paper_result": False}
+        response = batch_response(["method"])
+        response["sections"][0]["teaching_examples"] = [example]
+        with self.assertRaisesRegex(ValueError, "section=method field=teaching_examples：.*不要使用teaching_examples字段"):
+            author._validate_batch(response, ["method"])
+        batch_level = batch_response(["method"])
+        batch_level["teaching_examples"] = [example]
+        author._validate_batch(batch_level, ["method"])
+        integration = integration_response()
+        integration["lesson"]["teaching_examples"] = [example]
+        author._validate_integration(integration, self.request)
+        final = author._assemble_sections([batch_response(list(b)) for b in author.SECTION_BATCHES],
+                                          self.request, self.request["page_texts"], integration)
+        self.assertEqual([example], author._validate_final(final)["lesson"]["teaching_examples"])
+
+    def test_batch_prompt_states_marker_and_section_field_rules(self):
+        prompt = author.build_batch_prompt(self.request, author.deterministic_page_plan(self.request),
+                                           list(author.SECTION_BATCHES[1]), self.request["page_texts"])
+        self.assertIn("单独成段，且必须位于段首", prompt)
+        self.assertIn("section对象内不得包含teaching_examples字段", prompt)
+
+    def test_marker_error_reaches_corrective_retry(self):
+        bad = self._marker_batch("论文定义了交叉量。【教学示意】若差值为 0.002。")
+        http = FakeHTTP([FakeResponse(json.dumps(bad, ensure_ascii=False)),
+                         FakeResponse(json.dumps(batch_response(["method"]), ensure_ascii=False))])
+        with patch.dict("os.environ", {"DS_API_KEY": "fake-key"}, clear=False), patch("sys.stderr"):
+            author._batch_call(self.request, author.deterministic_page_plan(self.request), ["method"],
+                               self.request["page_texts"], http, "fake-key", "model",
+                               "https://example.test/v1", self.tmp / "cache", "marker-retry")
+        self.assertEqual(2, len(http.calls))
+        retry_prompt = http.calls[1][1]["json"]["messages"][1]["content"]
+        self.assertIn("section=method field=body[1]：【教学示意】必须位于段首并单独成段", retry_prompt)
+
+    def test_cached_batch_with_mid_paragraph_marker_is_reauthored(self):
+        cache_dir = self.tmp / "cache"
+        requested = ["method"]
+        path = author._cache_path(cache_dir, self.request, "cached-marker", "model")
+        stale = self._marker_batch("论文定义了交叉量。【教学示意】若差值为 0.002。")
+        author._write_cache(path, stale, "cached-marker")
+        fresh = batch_response(requested)
+        fresh["sections"][0]["body"] = ["原文说明。", "【教学示意】若差值为 0.002。"]
+        http = FakeHTTP([FakeResponse(json.dumps(fresh, ensure_ascii=False))])
+        with patch.dict("os.environ", {"DS_API_KEY": "fake-key"}, clear=False), patch("sys.stderr") as stderr:
+            result = author._batch_call(self.request, author.deterministic_page_plan(self.request), requested,
+                                        self.request["page_texts"], http, "fake-key", "model",
+                                        "https://example.test/v1", cache_dir, "cached-marker")
+        self.assertEqual(1, len(http.calls))
+        self.assertEqual(fresh["sections"][0]["body"], result["sections"][0]["body"])
+        self.assertIn("invalid cache", "".join(c.args[0] for c in stderr.write.call_args_list))
+        rewritten = json.loads(path.read_text(encoding="utf-8"))["response"]
+        self.assertEqual(fresh["sections"][0]["body"], rewritten["sections"][0]["body"])
+        second = FakeHTTP([])
+        author._batch_call(self.request, author.deterministic_page_plan(self.request), requested,
+                           self.request["page_texts"], second, "fake-key", "model",
+                           "https://example.test/v1", cache_dir, "cached-marker")
+        self.assertEqual([], second.calls)
+
     def test_json_parse_error_reports_position_context_and_saves_it(self):
         http = FakeHTTP([FakeResponse('{"broken":}'), FakeResponse('{"broken":}')])
         with patch.object(author, "BASE", self.tmp), patch("sys.stderr") as stderr:
