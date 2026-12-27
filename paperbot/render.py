@@ -185,18 +185,126 @@ def render_selection_preview(candidate_document, selection, output_path):
     return str(output_path)
 
 
-_SYMBOL_SUBSCRIPT = re.compile(r'^([A-Za-zα-ωΑ-Ω]+)_([A-Za-z0-9]+)')
+# Safe LaTeX subset for formula symbol names.  \phi renders as ϕ (U+03D5) and
+# \varphi as φ (U+03C6), matching LaTeX's own glyphs; likewise \epsilon ϵ /
+# \varepsilon ε.  Anything outside this subset leaves the name escaped verbatim.
+_GREEK = dict(zip(
+    "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho "
+    "sigma tau upsilon phi chi psi omega".split(), "αβγδϵζηθικλμνξοπρστυϕχψω"))
+_GREEK.update(zip("Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega".split(), "ΓΔΘΛΞΠΣΥΦΨΩ"))
+_GREEK.update(varepsilon="ε", vartheta="ϑ", varphi="φ", varrho="ϱ", varsigma="ς", varpi="ϖ")
+_LATEX_SYMBOLS = dict(_GREEK, partial="∂", infty="∞", cdot="·", times="×", leq="≤", le="≤",
+                      geq="≥", ge="≥", neq="≠", ne="≠", sum="∑", pm="±", nabla="∇")
+_LATEX_ACCENTS = {"hat": "\u0302", "bar": "\u0304", "tilde": "\u0303", "dot": "\u0307"}
+_LATEX_TEXT = {"mathrm", "text", "mathbf", "operatorname"}
+_SYMBOL_BASE = re.compile(r'[A-Za-z0-9α-ωΑ-Ωϑϕϱϵςϖ)\]]')
+
+
+class _LatexUnsupported(Exception):
+    pass
+
+
+def _latex_html(src):
+    """Escaped HTML for a safe LaTeX subset; raises _LatexUnsupported otherwise.
+
+    Only <sub>/<sup> tags are ever produced; every other character is escaped.
+    An unbraced _x/^x takes a run of ASCII letters or of digits (σ_BS -> BS).
+    """
+    out, i, n, has_base = [], 0, len(src), False
+
+    def group(start):  # src[start] == '{': return (inner, index after '}')
+        depth = 0
+        for j in range(start, n):
+            if src[j] == '{':
+                depth += 1
+            elif src[j] == '}':
+                depth -= 1
+                if depth == 0:
+                    return src[start + 1:j], j + 1
+        raise _LatexUnsupported
+
+    def command(start):  # src[start] == '\\'
+        match = re.match(r'\\([A-Za-z]+)', src[start:])
+        if not match:
+            raise _LatexUnsupported
+        return match.group(1), start + match.end()
+
+    def argument(start):  # one argument: {group}, \command or single char
+        while start < n and src[start] == ' ':  # LaTeX skips spaces before an argument
+            start += 1
+        if start >= n:
+            raise _LatexUnsupported
+        if src[start] == '{':
+            inner, end = group(start)
+            return _latex_html(inner), end
+        if src[start] == '\\':
+            name, end = command(start)
+            if name not in _LATEX_SYMBOLS:
+                raise _LatexUnsupported
+            return esc(_LATEX_SYMBOLS[name]), end
+        if src[start] in '}_^':
+            raise _LatexUnsupported
+        return esc(src[start]), start + 1
+
+    while i < n:
+        ch = src[i]
+        if ch == '\\':
+            name, i = command(i)
+            if name in _LATEX_SYMBOLS:
+                out.append(esc(_LATEX_SYMBOLS[name]))
+            elif name in _LATEX_ACCENTS:
+                inner, i = argument(i)
+                out.append(inner + _LATEX_ACCENTS[name])
+            elif name in _LATEX_TEXT:
+                if i >= n or src[i] != '{':
+                    raise _LatexUnsupported
+                inner, i = group(i)
+                out.append(_latex_html(inner))
+            elif name == 'sqrt':
+                inner, end = argument(i)
+                wrap = src[i] == '{' and end - i > 3  # braced argument longer than one char
+                out.append('√' + ('(' + inner + ')' if wrap else inner))
+                i = end
+            else:
+                raise _LatexUnsupported
+            has_base = True
+        elif ch in '_^':
+            if not has_base:
+                raise _LatexUnsupported
+            run = re.match(r'[A-Za-z]+|[0-9]+', src[i + 1:])
+            if run and i + 1 < n and src[i + 1] not in '{\\':
+                inner, i = esc(run.group(0)), i + 1 + run.end()
+            else:
+                inner, i = argument(i + 1)
+            tag = 'sub' if ch == '_' else 'sup'
+            out.append(f'<{tag}>{inner}</{tag}>')
+            has_base = True
+        elif ch == '{':
+            inner, i = group(i)
+            out.append(_latex_html(inner))
+            has_base = True
+        elif ch == '}':
+            raise _LatexUnsupported
+        else:
+            out.append(esc(ch))
+            has_base = bool(_SYMBOL_BASE.match(ch))
+            i += 1
+    return ''.join(out)
 
 
 def symbol_html(symbol):
-    """Escaped symbol line; only a plain name_sub before the first '：' gets <sub>."""
+    """Escaped symbol line; the name before the first '：' gets a safe LaTeX
+    subset converted (Greek, a few operators, accents, sub/superscripts).
+    Unsupported or unbalanced input keeps the whole name escaped verbatim."""
     text = str(symbol)
     head, sep, tail = text.partition('：')
-    match = _SYMBOL_SUBSCRIPT.match(head) if sep else None
-    if not match:
+    if not sep:
         return esc(text)
-    return (esc(match.group(1)) + '<sub>' + esc(match.group(2)) + '</sub>' +
-            esc(head[match.end():]) + esc(sep + tail))
+    try:
+        head_html = _latex_html(head)
+    except (_LatexUnsupported, RecursionError):
+        head_html = esc(head)
+    return head_html + esc(sep + tail)
 
 
 def formula_blocks(section):

@@ -82,10 +82,51 @@ class FormulaRenderTests(unittest.TestCase):
         self.assertNotIn("<script>alert", rejected)
         self.assertNotIn("formula-scroll", rejected)
 
+    def test_symbol_latex_examples_from_lessons(self):
+        cases = {
+            "\\theta_t：ATM 隐含总方差": "θ<sub>t</sub>：ATM 隐含总方差",
+            "\\phi(\\theta_t)：形状函数": "ϕ(θ<sub>t</sub>)：形状函数",
+            "\\rho：相关参数": "ρ：相关参数",
+            "\\sigma_{BS}(k, t)：BS 隐含波动率": "σ<sub>BS</sub>(k, t)：BS 隐含波动率",
+            "\\hat{C}_j(K)：拟合价格": "C\u0302<sub>j</sub>(K)：拟合价格",
+            "\\varphi：另一形状": "φ：另一形状",
+            "\\Delta \\Sigma \\Theta \\Phi \\Omega：大写": "Δ Σ Θ Φ Ω：大写",
+            "\\partial_t w \\cdot \\infty \\times \\leq \\le \\geq \\ge \\neq \\pm \\sum：算子":
+                "∂<sub>t</sub> w · ∞ × ≤ ≤ ≥ ≥ ≠ ± ∑：算子",
+            "\\sqrt{t}：根号": "√t：根号",
+            "\\bar{x} \\tilde{y} \\dot{z}：重音": "x\u0304 y\u0303 z\u0307：重音",
+            "k^2_{i}：上下标": "k<sup>2</sup><sub>i</sub>：上下标",
+            "x_{a_{b}}：嵌套": "x<sub>a<sub>b</sub></sub>：嵌套",
+            "\\sigma_{\\mathrm{ATM}} \\text{vol} \\mathbf{v} \\operatorname{Var}：文本": "σ<sub>ATM</sub> vol v Var：文本",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(expected, render.symbol_html(source))
+
+    def test_symbol_latex_nabla(self):
+        self.assertEqual("∇ W(λ\u0302)：梯度", render.symbol_html("\\nabla W(\\hat{\\lambda})：梯度"))
+
+    def test_symbol_latex_unsupported_stays_literal_and_escaped(self):
+        for source in ("\\foo{x}：说明", "x_{ab：说明", "x}_t：说明", "_t：说明", "\\hat：说明", "\\：说明",
+                       "e^{-\\frac{1}{2}}：说明"):
+            with self.subTest(source=source):
+                self.assertEqual(render.esc(source), render.symbol_html(source))
+        self.assertEqual("\\foo{x}&lt;b&gt;：说明", render.symbol_html("\\foo{x}<b>：说明"))
+        self.assertEqual("a&amp;b<sub>&lt;script&gt;</sub>：x&amp;y", render.symbol_html("a&b_{<script>}：x&y"))
+        self.assertEqual("\\alpha<sup>&lt;script&gt;alert(1)&lt;/script&gt;</sup>：&amp;".replace("\\alpha", "α"),
+                         render.symbol_html("\\alpha^{<script>alert(1)</script>}：&"))
+        for source in ("\\alpha_{<img src=x onerror=1>}：<b>&</b>", "x^{\"'&}：t", "\\text{<i>}：<u>"):
+            with self.subTest(source=source):
+                out = render.symbol_html(source)
+                self.assertEqual([], [t for t in re.findall(r"</?([A-Za-z][^\s>/]*)", out) if t not in ("sub", "sup")])
+                self.assertNotIn("<script", out)
+        self.assertIn("<li>ϕ(θ<sub>t</sub>)：形状函数</li>",
+                      render.section_html({"id": "mathematics", "title": "数学基础", "body": ["P0"],
+                                           "formula": block("x", symbols=["\\phi(\\theta_t)：形状函数"])}, 5))
+
     def test_symbol_subscript_heuristic_is_conservative_and_escaped(self):
         self.assertEqual("θ<sub>t</sub>：ATM总方差", render.symbol_html("θ_t：ATM总方差"))
         self.assertEqual("σ<sub>BS</sub>(k,t)：隐含波动率", render.symbol_html("σ_BS(k,t)：隐含波动率"))
-        self.assertEqual("\\hat{C}_j(K)：说明", render.symbol_html("\\hat{C}_j(K)：说明"))
         self.assertEqual("θ_t no colon", render.symbol_html("θ_t no colon"))
         self.assertEqual("x<sub>t</sub>：&lt;script&gt;alert(1)&lt;/script&gt;",
                          render.symbol_html("x_t：<script>alert(1)</script>"))
